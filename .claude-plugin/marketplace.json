@@ -1,0 +1,19 @@
+{
+  "name": "pwn-agent-skills",
+  "owner": { "name": "PWNDAO", "url": "https://github.com/PWNDAO" },
+  "metadata": {
+    "description": "Agent skills for working with the PWN peer-to-peer lending protocol."
+  },
+  "plugins": [
+    {
+      "name": "pwn-protocol-v1-3",
+      "description": "Create, sign, find and accept PWN v1.3 loan proposals; repay, claim, extend, refinance and revoke loans; decode PWN reverts.",
+      "source": "./",
+      "strict": false,
+      "skills": ["./skills/pwn-protocol-v1-3"],
+      "license": "MIT",
+      "homepage": "https://github.com/PWNDAO/agent-skills",
+      "keywords": ["pwn", "lending", "defi", "evm", "viem", "foundry"]
+    }
+  ]
+}
