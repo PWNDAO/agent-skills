@@ -19,7 +19,7 @@ check = await checkProposal(pub, { kind, chainId, proposal, acceptor, values, si
 console.log(check.description)   // show this to the human: roles, amounts in token units, fee, APR, amount due, warnings
 ```
 
-The CLI does the same: `node scripts/pwn-cli.ts check proposal.json --acceptor 0x… [--signature 0x…] --rpc $RPC`.
+The CLI does the same: `node <skill dir>/scripts/pwn-cli.ts check proposal.json --acceptor 0x… [--signature 0x…] --rpc $RPC`.
 
 What it checks, by hand:
 
@@ -165,14 +165,14 @@ args: [proposalSpecOfNewOffer, { sourceOfFunds: newLender }, { refinancingLoanId
 The new offer needs:
 - `refinancingLoanId ∈ {0, id}`;
 - the same credit token;
-- **exactly** the old collateral (category, address, id, amount), so use a Simple offer;
+- **exactly** the old collateral (category, address, id, amount). Simple, List and Dutch auction proposals have a fixed `collateralAmount`, so they can match it (for List, the acceptor passes the old `collateralId`). Elastic and Elastic Chainlink compute the collateral from the credit amount, so they rarely match;
 - `isOffer = true` when its `refinancingLoanId` is 0.
 
 The surplus is sent to the borrower. A shortage is pulled from the borrower, who must approve the credit token. The old lender is paid off (auto-claim or claim).
 
 The new lender approves the full `credit` amount, unless it is the current LOAN holder, the original lender and uses the same `sourceOfFunds`. A LOAN holder that is not the original lender pays the full amount and then calls `claimLOAN(oldId)`. See [protocol.md](protocol.md#refinancing).
 
-**Lender** offering to refinance a specific loan: publish a Simple offer with `refinancingLoanId = id`. Alternatively, the borrower publishes a request with `refinancingLoanId = id`, and the lender accepts it with `callerSpec.refinancingLoanId = id`.
+**Lender** offering to refinance a specific loan: publish a Simple (or List or Dutch auction) offer with `refinancingLoanId = id`. Alternatively, the borrower publishes a request with `refinancingLoanId = id`, and the lender accepts it with `callerSpec.refinancingLoanId = id`.
 
 ## Cancel or revoke
 

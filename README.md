@@ -52,6 +52,7 @@ To verify a change, run the rehearsals against a mainnet fork:
 ```sh
 npm install                    # Node.js 22.18+; installs viem and TypeScript for these checks only
 npm run typecheck
+npm run check-addresses        # the helper and SKILL.md agree with assets/deployments.json
 anvil --fork-url <ethereum RPC>   # in another terminal; needs Foundry
 RPC=http://127.0.0.1:8545 npm run rehearsal
 RPC=http://127.0.0.1:8545 npm run cast-flow   # also needs jq and openssl

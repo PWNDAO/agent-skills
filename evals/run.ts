@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { type Address, createPublicClient, createTestClient, createWalletClient, http } from 'viem'
 import { mainnet } from 'viem/chains'
-import { parseDuration } from '../skills/pwn-protocol-v1-3/scripts/pwn-v1.3.ts'
+import { bigintReplacer, parseDuration } from '../skills/pwn-protocol-v1-3/scripts/pwn-v1.3.ts'
 import { type Check, type Ctx, type Run, TASKS, commonChecks } from './tasks.ts'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -27,6 +27,7 @@ const tasks = o.task ? TASKS.filter((t) => o.task!.split(',').includes(t.id)) : 
 if (!tasks.length) throw new Error(`no task matches ${o.task}; tasks: ${TASKS.map((t) => t.id).join(', ')}`)
 const OUT = resolve(o.out ?? join(ROOT, 'evals/results', `${new Date().toISOString().replace(/[:.]/g, '-')}-${o.agent}`))
 mkdirSync(OUT, { recursive: true })
+const failedChecks = (checks: Check[]) => checks.filter((x) => !x.pass).map((x) => x.name + (x.detail ? ` (${x.detail})` : '')).join('; ')
 
 function exec(cmd: string, args: string[], opts: { cwd?: string; input?: string; timeoutMs?: number } = {}) {
   return new Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }>((res) => {
@@ -136,8 +137,8 @@ async function runTask(task: (typeof TASKS)[number], port: number) {
       checks = [{ name: 'grader', pass: false, detail: (e as Error).message }]
     }
     const result = { task: task.id, agent: o.agent, pass: checks.every((x) => x.pass), checks, meta: run.meta, workspace: c.ws }
-    writeFileSync(join(dir, 'grade.json'), JSON.stringify(result, (_k, v) => (typeof v === 'bigint' ? v.toString() : v), 2))
-    console.log(`${result.pass ? 'PASS' : 'FAIL'} ${task.id}${result.pass ? '' : ': ' + checks.filter((x) => !x.pass).map((x) => x.name + (x.detail ? ` (${x.detail})` : '')).join('; ')}`)
+    writeFileSync(join(dir, 'grade.json'), JSON.stringify(result, bigintReplacer, 2))
+    console.log(`${result.pass ? 'PASS' : 'FAIL'} ${task.id}${result.pass ? '' : ': ' + failedChecks(checks)}`)
     return result
   } finally {
     proc.kill()
@@ -162,7 +163,7 @@ await Promise.all(Array.from({ length: parallel }, async (_, w) => {
 
 const rows = TASKS.filter((t) => results.some((r) => r.task === t.id)).map((t) => {
   const r = results.find((x) => x.task === t.id)!
-  const failed = r.checks.filter((x) => !x.pass).map((x) => x.name + (x.detail ? ` (${x.detail})` : '')).join('; ')
+  const failed = failedChecks(r.checks)
   return `| ${t.id} | ${r.pass ? 'pass' : '**fail**'} | ${failed || ''} | ${r.meta.turns ?? ''} | ${r.meta.costUsd !== undefined ? Number(r.meta.costUsd).toFixed(2) : ''} |`
 })
 const passed = results.filter((r) => r.pass).length

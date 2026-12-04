@@ -118,6 +118,7 @@ The `ExtensionProposal` fields are `{loanId, compensationAddress, compensationAm
 - Checks: the loan exists and is not repaid (status 2 or 4); `now < expiration`; the nonce is usable; `1 day <= duration <= 90 days`.
 - Effects: the nonce is revoked and `defaultTimestamp += duration`. If `compensationAddress != 0 && amount > 0`, the ERC-20 compensation moves from the **borrower** to the LOAN holder, so the borrower must approve it to `PWNSimpleLoan`.
 - Extensions can be repeated without limit, and they work on defaulted loans that have not been claimed.
+- **`extendLOAN` does not check that the new default date is in the future.** If the loan is defaulted and `defaultTimestamp + duration ≤ block.timestamp`, the extension succeeds, the compensation is paid, and the loan is still defaulted: the LOAN holder can claim the collateral at once. Before signing or accepting an extension of a defaulted loan, check `defaultTimestamp + duration` against the current time, with a margin for when the transaction lands.
 
 ## Refinancing
 

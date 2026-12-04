@@ -34,7 +34,7 @@ Generated from the compiled v1.3 ABIs (`src/` and `lib/MultiToken` in `PWNDAO/pw
 | `0x3840fc01` | `InvalidCollateralStateFingerprint(bytes32 current, bytes32 proposed)` | The collateral NFT state changed since the proposal was made. |
 | `0xe12aeae7` | `InvalidComputerContract(address computer, address asset)` | Config admin only. |
 | `0xdd218870` | `InvalidCreditAmountRange(uint256 minCreditAmount, uint256 maxCreditAmount)` | Dutch: `maxCreditAmount <= minCreditAmount`. |
-| `0xfacf997b` | `InvalidCreditAmount(uint256 auctionCreditAmount, uint256 intendedCreditAmount, uint256 slippage)` | Dutch: the auction amount at execution is outside the acceptor's `[intended, intended±slippage]` window. Re-read and widen the slippage. |
+| `0xfacf997b` | `InvalidCreditAmount(uint256 auctionCreditAmount, uint256 intendedCreditAmount, uint256 slippage)` | Dutch: the auction amount at execution is outside the acceptor's `[intended, intended±slippage]` window. Re-read and widen the slippage. On a request, a `slippage` above `intendedCreditAmount` reverts with panic 0x11 (underflow) instead. |
 | `0x387a058b` | `InvalidDuration(uint256 current, uint256 limit)` | Loan duration < 10 minutes (also when a `durationOrDate` timestamp is less than 10 minutes away). |
 | `0x9d29f3a9` | `InvalidExtensionCaller()` | `extendLOAN` caller is neither the borrower nor the LOAN holder. |
 | `0x342d5662` | `InvalidExtensionDuration(uint256 duration, uint256 limit)` | Extension `duration` is outside 1–90 days. |

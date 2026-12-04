@@ -43,7 +43,7 @@ Proposal(uint8 collateralCategory,address collateralAddress,uint256 collateralId
 - **Acceptor values:** none. `proposalData = abi.encode(Proposal)`.
 - **Terms:** collateral = `{category, address, collateralId, collateralAmount}`; credit = `creditAmount`.
 - With `availableCreditLimit > 0` the same exact deal can be accepted repeatedly, each time using `creditAmount`, until the limit is reached. This works for fungible collateral.
-- This is the only type that is practical for refinancing, because the collateral is identical.
+- It is the simplest type for refinancing, because the collateral is fixed. List and Dutch auction proposals also have a fixed `collateralAmount` and can refinance too; Elastic types compute the collateral and rarely match the old loan exactly.
 
 ## List: `PWNSimpleLoanListProposal`
 
@@ -123,6 +123,7 @@ Proposal(uint8 collateralCategory,address collateralAddress,uint256 collateralId
   - offer: in `[intended, intended + slippage]`;
   - request: in `[intended - slippage, intended]`;
   - otherwise `InvalidCreditAmount(auction, intended, slippage)`.
+  - for a request, `slippage > intended` reverts with an arithmetic underflow (panic 0x11) before that check: keep `slippage ≤ intended`.
 - **On-chain helper:** `getCreditAmount(proposal, timestamp)`. Compute it for the expected inclusion time and choose the slippage to cover a minute or two.
 - `collateralAmount` is fixed.
 

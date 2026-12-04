@@ -118,11 +118,16 @@ Field-by-field structs, acceptor values and the maths are in [references/proposa
    | Discovery | emits `ProposalMade(hash, proposer, proposal)`, so anyone can find it | you must hand the struct and signature to the acceptor (PWN's app uses its own backend) |
    | Acceptance | accepted with an empty `signature` | |
 
-4. Approve the asset you will give to **`PWNSimpleLoan`**: lenders approve the credit, borrowers the collateral. This is part of the authorized action (safety rule 1). Keep the balance and allowance in place until the proposal is used up or revoked. The exact amount:
-   - Simple and List: `creditAmount` for an offer, or `collateralAmount` for a request;
-   - multi-use (`availableCreditLimit > 0`): `availableCreditLimit`;
-   - single-use Elastic or Elastic Chainlink offer: the most you will lend in one acceptance. **The allowance is the only cap** on the amount the borrower picks;
-   - Dutch auction: `maxCreditAmount` for an offer, or `collateralAmount` for a request.
+4. Approve the asset you will give to **`PWNSimpleLoan`**: lenders approve the credit, borrowers the collateral. This is part of the authorized action (safety rule 1). Keep the balance and allowance in place until the proposal is used up or revoked. `availableCreditLimit` always counts **credit**, even on a request, so never approve it as a collateral amount. The exact amount:
+   - **Offers** (the lender approves credit):
+     - Simple and List: `creditAmount`;
+     - Dutch auction: `maxCreditAmount`;
+     - single-use Elastic or Elastic Chainlink: the most you will lend in one acceptance. **The allowance is the only cap** on the amount the borrower picks;
+     - multi-use (`availableCreditLimit > 0`), any type: `availableCreditLimit`.
+   - **Requests** (the borrower approves collateral; ERC-721 and ERC-1155 use `approve(id)` or `setApprovalForAll` instead of an amount):
+     - Simple and List: `collateralAmount` for each acceptance. Multi-use: `collateralAmount × floor(availableCreditLimit / creditAmount)`;
+     - Dutch auction: `collateralAmount` for each acceptance. Multi-use: `collateralAmount × floor(availableCreditLimit / minCreditAmount)`;
+     - Elastic and Elastic Chainlink: the most collateral you will lock in total. The lender picks the credit amount (at least `minCreditAmount`, and within `availableCreditLimit` if set), and the collateral follows from the price, so **the allowance is the only cap** on the collateral taken. For Elastic, `elasticCollateralAmount(creditAmount, creditPerCollateralUnit)` gives the collateral for a credit amount.
 
 **Done when** the proposal is published (signed, or `ProposalMade` emitted) **and** the proposer's balance and allowance to `PWNSimpleLoan` cover the step 4 amount. Without the approval, every acceptance reverts. Don't hand the approval back to the human as a to-do: they authorized the proposal.
 
@@ -147,7 +152,7 @@ await wallet.writeContract({ address: USDC, abi: erc20Abi, functionName: 'approv
 
 Show `await describeProposal(pub, 'simple', offer)` to the human and get their OK before signing.
 
-Without TypeScript, `node scripts/pwn-cli.ts build simple --proposer 0x… --offer --collateral erc20:<WETH> --collateral-amount 1 --credit <USDC> --credit-amount 1500 --apr 10 --duration 30d --rpc $RPC` prints the proposal and its typed data. Sign the typed data with `cast wallet sign --data` or any wallet.
+Without TypeScript, `node <skill dir>/scripts/pwn-cli.ts build simple --proposer 0x… --offer --collateral erc20:<WETH> --collateral-amount 1 --credit <USDC> --credit-amount 1500 --apr 10 --duration 30d --rpc $RPC` prints the proposal and its typed data. Sign the typed data with `cast wallet sign --data` or any wallet.
 
 ## Workflow B: accept a proposal
 
@@ -158,7 +163,11 @@ Without TypeScript, `node scripts/pwn-cli.ts build simple --proposer 0x… --off
    - `ok` is true only when `createLOAN` can be sent now. Each problem starts with the contract error it would cause: **don't accept** while there are problems.
    - Your own missing approval is not a problem: it comes back in `approvalsNeeded`, as `{ token, amount, call, text }`, and the description starts "Approve first". Send exactly those approvals (step 3), then run the check again. The simulation runs only after that.
    - Show `description` to the human: plain text in token units, starting "Ready to accept" or "DO NOT ACCEPT". It covers the roles, the amounts, the fee, what the borrower receives, the APR, the amount due at maturity, and every problem and warning. `summary` holds the same data as numbers.
-   - The CLI runs the same check: `node scripts/pwn-cli.ts check proposal.json --acceptor 0x… --signature 0x… --rpc $RPC`. It exits with 0 when ready (send `createLoan.data` to `createLoan.to`), with 3 when only your own approvals are missing (send `approvalsNeeded`, then check again), and with 1 when there are problems.
+   - The CLI runs the same check: `node <skill dir>/scripts/pwn-cli.ts check proposal.json --acceptor 0x… --signature 0x… --rpc $RPC`. It exits with:
+     - 0 when ready: send `createLoan.data` to `createLoan.to`;
+     - 3 when only your own approvals are missing: send `approvalsNeeded`, then check again;
+     - 1 when there are problems: don't accept;
+     - 2 when the input is invalid or the RPC fails: it prints the reason, and nothing was checked.
 3. Approve your side to `PWNSimpleLoan`. This is part of the authorized acceptance (safety rule 1). The amount `checkProposal` reports as needed:
    - borrower: the collateral, for Elastic Chainlink with headroom because the price is read at execution;
    - lender: the credit.
@@ -178,7 +187,7 @@ Full recipes, including Elastic Chainlink quoting, List merkle proofs, Dutch auc
 | Inspect | anyone | `getLOAN(id)`, `loanRepaymentAmount(id)` | status: 0 none/closed, 2 running, 3 repaid and awaiting claim, 4 defaulted |
 | Repay | anyone; the collateral always goes to the borrower | `repayLOAN(id)` | **Full repayment only.** Must happen **strictly before** `defaultTimestamp`. Approve `loanRepaymentAmount` plus a small buffer, because interest accrues every minute. |
 | Claim | LOAN holder only | `claimLOAN(id)` | Status 3: receive principal + interest. Status 4: receive the collateral. |
-| Extend | borrower ↔ LOAN holder | one side signs or `makeExtensionProposal`; the **other** side calls `extendLOAN(ext, sig)` | Adds 1–90 days to the existing default date. Optional ERC-20 compensation goes from the borrower to the LOAN holder. Works on defaulted loans that have not been claimed. |
+| Extend | borrower ↔ LOAN holder | one side signs or `makeExtensionProposal`; the **other** side calls `extendLOAN(ext, sig)` | Adds 1–90 days to the existing default date. Optional ERC-20 compensation goes from the borrower to the LOAN holder. Works on defaulted loans that have not been claimed, but the contract does **not** check that the new default date is in the future: if `defaultTimestamp + duration ≤ now`, the loan stays defaulted, the compensation is still paid, and the LOAN holder can claim the collateral. Check this before signing or accepting an extension. |
 | Refinance | borrower (accepting an offer) or lender (accepting a borrower's refinance request) | `createLOAN` with `callerSpec.refinancingLoanId = id` | Same borrower, same credit token, identical collateral. The old loan is repaid from the new one; the surplus goes to the borrower and any shortage is pulled from the borrower. |
 | Cancel | proposer | `revokeNonce(nonceSpace, nonce)` or `revokeNonces([...])` on `PWNRevokedNonce`; `revokeNonceSpace()` kills **all** proposals | Revoking via a proposal contract (`revokeNonce(nonceSpace, nonce)`) is equivalent. |
 
@@ -205,6 +214,7 @@ Full recipes, including Elastic Chainlink quoting, List merkle proofs, Dutch auc
   - `auctionDuration` must be in whole minutes, at least 1 minute, and `max > min`.
   - The proposal has no `expiration` field: it expires at `auctionStart + auctionDuration + 1 min`.
   - The amount steps once per minute, and the acceptor's `[intended, intended ± slippage]` window must contain it at execution.
+  - Accepting a **request** with `slippage > intendedCreditAmount` reverts with an arithmetic underflow (panic 0x11), not `InvalidCreditAmount`. Keep `slippage ≤ intendedCreditAmount`; `dutchAuctionValues` does.
 - **List merkle leaf** = `keccak256(abi.encodePacked(uint256 id))`, a single hash with sorted-pair tree hashing. The leaf format differs from OpenZeppelin `StandardMerkleTree`, which uses a double-hashed `abi.encode` leaf.
 - **Multiproposal** EIP-712 domain is `{ name: "PWNMultiproposal" }` only, with no version, chainId or verifyingContract. Its leaves are full proposal hashes. One signature can cover proposals on different chains and proposal contracts.
 - Fee-on-transfer and rebasing tokens fail vault balance checks (`IncompleteTransfer`). USDT-style tokens that return no bool work.
@@ -234,7 +244,7 @@ Full recipes, including Elastic Chainlink quoting, List merkle proofs, Dutch auc
 - [assets/deployments.json](assets/deployments.json): addresses per chain id.
 - [assets/abi/](assets/abi/): full ABIs of the v1.3 contracts.
   - Use them with clients other than the viem helper (web3.py, ethers, other languages), or to decode arbitrary calldata and events. In TypeScript, use `scripts/pwn-v1.3.ts`.
-  - Inside this repo, regenerate one with `forge inspect <Contract> abi --json`.
+  - To regenerate one, run `forge inspect <Contract> abi --json` in a checkout of `PWNDAO/pwn_protocol`.
 
 ## References
 

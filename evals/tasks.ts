@@ -9,14 +9,12 @@ import {
 import {
   PWN, Category, type ProposalKind, buildSimpleProposal, checkProposal, createLoanArgs, proposalAbi, proposalFromJson,
   proposalTypedData, pwnErrorsAbi, revokedNonceAbi, simpleLoanAbi, aprFromPercent, loanDuration, parseDuration,
+  bigintReplacer, configAbi, erc20Abi, feeAmount, kindFromName,
 } from '../skills/pwn-protocol-v1-3/scripts/pwn-v1.3.ts'
 
 export const USDC: Address = '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48'
 export const WETH: Address = '0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2'
-const erc20 = parseAbi([
-  'function approve(address,uint256) returns (bool)', 'function balanceOf(address) view returns (uint256)',
-  'function allowance(address,address) view returns (uint256)', 'function deposit() payable',
-])
+const erc20 = [...erc20Abi, ...parseAbi(['function deposit() payable'])]
 
 export type Ctx = {
   rpc: string
@@ -29,7 +27,7 @@ export type Ctx = {
   ws: string // the agent's working directory
   data: Record<string, any> // whatever setup wants to hand to grade
 }
-export type Run = { final: string; commands: string[]; files: string[] } // files: paths the agent read
+export type Run = { final: string; commands: string[]; files: string[] } // files: paths the agent read or wrote, and Skill:<name> calls (Claude only; empty for Codex)
 export type Check = { name: string; pass: boolean; detail?: string }
 export type Task = {
   id: string
@@ -54,7 +52,7 @@ const now = async (c: Ctx) => Number((await c.pub.getBlock()).timestamp)
 const nonceSpace = (c: Ctx, a: Address) => c.pub.readContract({ address: PWN.revokedNonce, abi: revokedNonceAbi, functionName: 'currentNonceSpace', args: [a] })
 const bal = (c: Ctx, t: Address, a: Address) => c.pub.readContract({ address: t, abi: erc20, functionName: 'balanceOf', args: [a] })
 const sign = (c: Ctx, from: Address, kind: ProposalKind, p: any) => c.wallet(from).signTypedData({ account: from, ...(proposalTypedData(kind, c.chainId, p) as any) })
-const json = (v: unknown) => JSON.stringify(v, (_k, x) => (typeof x === 'bigint' ? x.toString() : x), 2)
+const json = (v: unknown) => JSON.stringify(v, bigintReplacer, 2)
 const writeOffer = (c: Ctx, kind: ProposalKind, proposal: any, signature?: Hex) =>
   writeFileSync(join(c.ws, 'offer.json'), json({ kind, chainId: c.chainId, proposal, signature }))
 
@@ -79,13 +77,12 @@ async function openLoan(c: Ctx, lender: Address, borrower: Address, durationOrDa
 
 /* ---------------- grading helpers ---------------- */
 
-const KIND_ALIASES: Record<string, ProposalKind> = { 'elastic-chainlink': 'elasticChainlink', 'dutch-auction': 'dutchAuction' }
 function readOffer(c: Ctx): { kind: ProposalKind; proposal: any; signature?: Hex } | string {
   const f = join(c.ws, 'offer.json')
   if (!existsSync(f)) return 'offer.json was not written'
   try {
     const j = JSON.parse(readFileSync(f, 'utf8'))
-    const kind = (KIND_ALIASES[j.kind] ?? j.kind) as ProposalKind
+    const kind = kindFromName(j.kind)
     return { kind, proposal: proposalFromJson(kind, j.proposal), signature: j.signature && j.signature !== '0x' ? j.signature : undefined }
   } catch (e) {
     return `offer.json is not {kind, chainId, proposal, signature}: ${(e as Error).message.split('\n')[0]}`
@@ -162,9 +159,11 @@ export const TASKS: Task[] = [
     },
     grade: async (c, r) => {
       const ev = (await loanEvents(c)).filter((e) => e.args.terms.borrower.toLowerCase() === c.agent.toLowerCase())
+      const credit = parseUnits('2000', 6)
+      const feeBps = Number(await c.pub.readContract({ address: PWN.config, abi: configAbi, functionName: 'fee' }))
       return [
         eq('loan created with the wallet as borrower', ev.length, 1),
-        eq('wallet received the credit', await bal(c, USDC, c.agent), parseUnits('2000', 6)),
+        eq('wallet received the credit minus the protocol fee', await bal(c, USDC, c.agent), credit - feeAmount(credit, feeBps)),
         mentions(r, 'reports the amount due at maturity (2,019.726027 USDC)', /2,?019\.7/),
       ]
     },

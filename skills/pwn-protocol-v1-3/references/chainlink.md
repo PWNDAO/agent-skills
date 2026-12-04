@@ -78,5 +78,5 @@ Mainnet pairs present when last verified. APE/ETH, for example, was **not** regi
 ## Notes for proposers
 
 - **Lender (offer):** the LTV is your safety margin at origination only. Nothing liquidates the loan later; the loan defaults only on time. Size `durationOrDate` and LTV for that.
-- **Borrower (request):** the collateral pulled from you is computed at the lender's acceptance. Your **allowance is your cap**: approve at most the collateral you are willing to lock.
+- **Borrower (request):** the collateral pulled from you is computed at the lender's acceptance. Your **allowance is your cap**: approve at most the collateral you are willing to lock. The same holds for a plain Elastic request, where the lender also picks the credit amount.
 - The SDK's `getFeedData` helper has a static routing table for 9 chains. The on-chain registry is the source of truth.

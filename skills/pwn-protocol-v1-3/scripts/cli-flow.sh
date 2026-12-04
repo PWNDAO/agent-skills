@@ -9,7 +9,7 @@ DIR=$(cd "$(dirname "$0")" && pwd)
 export RPC=${RPC:-http://127.0.0.1:8545}
 CLI="node $DIR/pwn-cli.ts"
 WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
-LOAN=0x719A69d0dc67bd3Aa7648D4694081B3c87952797
+LOAN=$(jq -er --arg c "$(cast chain-id --rpc-url "$RPC")" '.[$c].simpleLoan' "$DIR/../assets/deployments.json")   # PWNSimpleLoan
 WETH=0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2
 USDC=0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48
 ok() { echo "  ✓ $1"; }

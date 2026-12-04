@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 // PWN v1.3 command line for agents that do not write TypeScript. Needs Node.js 22.18+ and viem 2.
 // It never holds keys: `build` prints typed data to sign with any wallet or `cast wallet sign --data`,
-// and `check` prints createLOAN calldata to send with any tool. Run `node pwn-cli.ts help`.
+// and `check` prints createLOAN calldata to send with any tool. Run `node <skill dir>/scripts/pwn-cli.ts help`.
 import { parseArgs } from 'node:util'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { createPublicClient, decodeErrorResult, getAddress, http, isAddress, isHex, type Address, type Hex } from 'viem'
 import {
-  PWN, Category, DENOMINATION, type ProposalKind, aprFromPercent, bigintReplacer, describeProposal, buildDutchAuctionProposal, buildElasticChainlinkProposal,
+  PWN, Category, DENOMINATION, kindFromName, aprFromPercent, bigintReplacer, describeProposal, buildDutchAuctionProposal, buildElasticChainlinkProposal,
   buildElasticProposal, buildListProposal, buildSimpleProposal, checkProposal, collateralIdLeaf, createLoanCalldata, creditPerCollateralUnit,
   dutchAuctionValues, loanDuration, loanEndsAt, ltvFromPercent, merkleTree, parseAmount, parseDuration, proposalContract, proposalFromJson,
   proposalHash, proposalTypedDataJson, pwnErrorsAbi, revokedNonceAbi, tokenDecimals,
@@ -14,18 +14,19 @@ import {
 
 const HELP = `PWN v1.3 CLI (no keys; prints JSON)
 
-  node pwn-cli.ts build <simple|list|elastic|elastic-chainlink|dutch-auction> [options]
+  node <skill dir>/scripts/pwn-cli.ts build <simple|list|elastic|elastic-chainlink|dutch-auction> [options]
       Builds and validates a proposal; prints {kind, chainId, proposalContract, proposalHash, description, proposal, typedData}.
       Show "description" to the human and get their OK before signing.
       Sign "typedData" with eth_signTypedData_v4 or: jq .typedData p.json > td.json && cast wallet sign --data --from-file td.json
       Publish on-chain instead with makeProposal(proposal) on proposalContract.
-  node pwn-cli.ts check <proposal.json> --acceptor <address> [options]
+  node <skill dir>/scripts/pwn-cli.ts check <proposal.json> --acceptor <address> [options]
       Runs every pre-accept check and simulates createLOAN. Prints {ok, approvalsNeeded, description, problems, warnings, summary, createLoan: {to, data}}.
       Show "description" to the human and get their OK before sending.
       Exit 0: ready, send createLoan.data to createLoan.to from the acceptor (e.g. cast send <to> <data>).
       Exit 3: only your own approvals are missing: send each approvalsNeeded[].call to its token, then check again.
       Exit 1: problems; do not accept.
-  node pwn-cli.ts decode-error <revert data hex>
+      Exit 2 (any command): invalid input or an RPC error; the reason is on stderr and nothing was checked.
+  node <skill dir>/scripts/pwn-cli.ts decode-error <revert data hex>
       Decodes a PWN custom error.
 
 Common options
@@ -59,9 +60,6 @@ check options
   --source-of-funds <address>  --refinancing-loan-id <id>  --revoke-nonce <uint256>  --no-simulate
 `
 
-const KINDS: Record<string, ProposalKind> = {
-  simple: 'simple', list: 'list', elastic: 'elastic', 'elastic-chainlink': 'elasticChainlink', 'dutch-auction': 'dutchAuction',
-}
 const fail = (msg: string): never => {
   console.error(msg)
   process.exit(2)
@@ -94,7 +92,7 @@ function client() {
 }
 
 async function build(kindArg: string) {
-  const kind = KINDS[kindArg] ?? fail(`unknown kind ${kindArg}; use ${Object.keys(KINDS).join(', ')}`)
+  const kind = kindFromName(kindArg)
   if (o.offer === o.request) fail('pass exactly one of --offer or --request')
   const pub = client()
   const chainId = await pub.getChainId()
@@ -172,7 +170,7 @@ async function build(kindArg: string) {
 
 async function check(file: string) {
   const json = JSON.parse(readFileSync(file ?? fail('check needs a proposal JSON file'), 'utf8'))
-  const kind: ProposalKind = KINDS[json.kind] ?? (Object.values(KINDS).includes(json.kind) ? json.kind : fail(`unknown kind ${json.kind}`))
+  const kind = kindFromName(json.kind)
   const pub = client()
   const chainId = await pub.getChainId()
   if (json.chainId !== undefined && Number(json.chainId) !== chainId) fail(`the proposal is for chain ${json.chainId}, the RPC is chain ${chainId}`)

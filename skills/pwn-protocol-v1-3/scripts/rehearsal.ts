@@ -17,7 +17,7 @@ import { privateKeyToAccount, generatePrivateKey } from 'viem/accounts'
 import {
   PWN, DENOMINATION, Category, proposalContract, proposalTypedData, proposalHash, encodeProposalData,
   proposalAbi, simpleLoanAbi, revokedNonceAbi, utilizedCreditAbi, lenderSpecHash, extensionTypedData,
-  merkleTree, collateralIdLeaf, multiproposalTypedData, baseDefaults, randomNonce, configAbi,
+  merkleTree, collateralIdLeaf, multiproposalTypedData, baseDefaults, randomNonce, configAbi, erc20Abi, elasticChainlinkAbi,
   buildSimpleProposal, buildListProposal, buildElasticProposal, buildElasticChainlinkProposal, buildDutchAuctionProposal,
   checkProposal, createLoanArgs, dutchAuctionValues, aprFromPercent, aprToPercent, ltvFromPercent, ltvToPercent, parseAmount,
   describeProposal, formatTokenAmount, formatSeconds, creditPerCollateralUnit, priceFromCreditPerCollateralUnit, elasticCollateralAmount, parseDuration, loanDuration, loanEndsAt, repaymentAmount,
@@ -35,12 +35,8 @@ const L = wallet(lender), B = wallet(borrower), T = wallet(third)
 
 const USDC: Address = '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48'
 const WETH: Address = '0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2'
-const erc20 = parseAbi([
-  'function approve(address,uint256) returns (bool)', 'function balanceOf(address) view returns (uint256)',
-  'function deposit() payable',
-])
+const erc20 = [...erc20Abi, ...parseAbi(['function deposit() payable'])]
 const loanTokenAbi = parseAbi(['function ownerOf(uint256) view returns (address)', 'function transferFrom(address,address,uint256)'])
-const ecAbi = parseAbi(['function getCollateralAmount(address,uint256,address,address[],bool[],uint256) view returns (uint256)'])
 
 const chainId = 1
 const ok = (c: boolean, m: string) => { if (!c) throw new Error('ASSERT: ' + m); console.log('  ✓', m) }
@@ -92,8 +88,8 @@ async function main() {
   ok(h === onchain, `local hash == getProposalHash (${h.slice(0, 10)}…)`)
   const sig = await L.signTypedData(proposalTypedData('elasticChainlink', chainId, ec) as any)
   const creditAmount = parseUnits('1000', 6)
-  const quote = await pub.readContract({ address: ecp, abi: ecAbi, functionName: 'getCollateralAmount', args: [USDC, creditAmount, WETH, [DENOMINATION.USD], [false, true], 7000n] })
-  const quoteDirect = await pub.readContract({ address: ecp, abi: ecAbi, functionName: 'getCollateralAmount', args: [USDC, creditAmount, WETH, [], [false], 7000n] })
+  const quote = await pub.readContract({ address: ecp, abi: elasticChainlinkAbi, functionName: 'getCollateralAmount', args: [USDC, creditAmount, WETH, [DENOMINATION.USD], [false, true], 7000n] })
+  const quoteDirect = await pub.readContract({ address: ecp, abi: elasticChainlinkAbi, functionName: 'getCollateralAmount', args: [USDC, creditAmount, WETH, [], [false], 7000n] })
   console.log('  collateral quote via USD:', quote, 'direct USDC/ETH:', quoteDirect)
   const wethBefore = await bal(WETH, borrower.address)
   const r1 = await send(B, {
@@ -110,7 +106,7 @@ async function main() {
   // checkProposal runs the pre-accept checklist and simulates createLOAN (here: before the fork's clock moves and prices go stale)
   const c500 = await checkProposal(pub, { kind: 'elasticChainlink', chainId, proposal: ec, acceptor: borrower.address, signature: sig, values: { creditAmount: parseUnits('500', 6) } })
   ok(c500.ok, `checkProposal ok for another 500 USDC (${c500.problems.join('; ') || 'no problems'})`)
-  const quote500 = await pub.readContract({ address: ecp, abi: ecAbi, functionName: 'getCollateralAmount', args: [USDC, parseUnits('500', 6), WETH, [DENOMINATION.USD], [false, true], 7000n] })
+  const quote500 = await pub.readContract({ address: ecp, abi: elasticChainlinkAbi, functionName: 'getCollateralAmount', args: [USDC, parseUnits('500', 6), WETH, [DENOMINATION.USD], [false, true], 7000n] })
   ok(c500.summary.collateral.amount === quote500, 'checkProposal collateral == on-chain Chainlink quote')
   const c4500 = await checkProposal(pub, { kind: 'elasticChainlink', chainId, proposal: ec, acceptor: borrower.address, signature: sig, values: { creditAmount: parseUnits('4500', 6) } })
   ok(c4500.problems.some((x) => x.startsWith('AvailableCreditLimitExceeded')), 'checkProposal flags a fill above the remaining credit limit')

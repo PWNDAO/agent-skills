@@ -87,7 +87,7 @@ The PWN app and the SDK use `https://api.pwn.xyz`. It is unauthenticated for rea
 ## Docs vs v1.3
 
 - docs.pwn.xyz (user docs) and dev-docs.pwn.xyz (developer docs) are Docusaurus sites. Their sources are in `PWNDAO/pwndao-docs` and `PWNDAO/pwndao-dev-docs`.
-- They are useful for concepts, but they **mix protocol versions**. Prefer the Solidity source in this repo when they disagree.
+- They are useful for concepts, but they **mix protocol versions**. Prefer the Solidity source in `PWNDAO/pwn_protocol` (branch `master`) and this skill when they disagree.
 
 | Docs say | v1.3 reality |
 |---|---|

@@ -78,6 +78,9 @@ export const DENOMINATION = {
 
 export const Category = { ERC20: 0, ERC721: 1, ERC1155: 2, CryptoKitties: 3 } as const
 
+/** Units MultiToken moves for ERC-1155 collateral: `amount`, or 1 when `amount` is 0 (the token is used as an NFT). */
+export const erc1155TransferAmount = (amount: bigint): bigint => (amount === 0n ? 1n : amount)
+
 /* ------------------------------------------------------------------ */
 /*  Proposal structs (field order == Solidity == EIP-712 type)         */
 /* ------------------------------------------------------------------ */
@@ -145,6 +148,18 @@ const VALUES = {
 } as const
 
 export type ProposalKind = keyof typeof STRUCT
+
+/** CLI and JSON spellings of each kind: `elastic-chainlink` and `dutch-auction` as well as the camelCase names. */
+export const KIND_NAMES: Record<string, ProposalKind> = {
+  simple: 'simple', list: 'list', elastic: 'elastic',
+  'elastic-chainlink': 'elasticChainlink', elasticChainlink: 'elasticChainlink',
+  'dutch-auction': 'dutchAuction', dutchAuction: 'dutchAuction',
+}
+/** `'dutch-auction'` or `'dutchAuction'` -> `'dutchAuction'`; throws on an unknown name. */
+export function kindFromName(name: string): ProposalKind {
+  if (!Object.hasOwn(KIND_NAMES, name)) throw new Error(`unknown proposal kind ${name}; use simple, list, elastic, elastic-chainlink or dutch-auction`)
+  return KIND_NAMES[name]
+}
 
 // EIP-712 domain name/version per proposal contract (version != loan VERSION for some!).
 export const DOMAIN: Record<ProposalKind, { name: string; version: string }> = {
@@ -393,8 +408,9 @@ export function multiproposalTypedData(merkleRoot: Hex) {
 /*  Defaults                                                           */
 /* ------------------------------------------------------------------ */
 
+const randomBytes32 = (): Hex => toHex(crypto.getRandomValues(new Uint8Array(32)))
 /** Random 256-bit nonce. Reuse one nonce across proposals to make them mutually exclusive (accepting one revokes all). */
-export const randomNonce = (): bigint => BigInt(toHex(crypto.getRandomValues(new Uint8Array(32))))
+export const randomNonce = (): bigint => BigInt(randomBytes32())
 
 /** Fields every proposal needs; spread and override. */
 export function baseDefaults(proposer: Address, nonceSpace: bigint) {
@@ -450,7 +466,6 @@ export const ltvToPercent = (ltv: bigint): string => formatUnits(ltv, 2)
 
 /** Token amount in whole units -> base units: parseAmount('1500.5', 6) === 1500500000n. */
 export const parseAmount = (amount: number | string, decimals: number): bigint => parseDecimal(amount, decimals, 'amount')
-export const formatAmount = (amount: bigint, decimals: number): string => formatUnits(amount, decimals)
 
 /** Reads `decimals()` of an ERC-20. Never assume 18: USDC and USDT have 6, WBTC has 8. */
 export async function tokenDecimals(pub: PublicClient, token: Address): Promise<number> {
@@ -533,8 +548,6 @@ export type ProposalInput = {
 }
 type Options = { now?: number } // unix seconds; default: the local clock. Pass the block time on forks
 
-const randomBytes32 = (): Hex => toHex(crypto.getRandomValues(new Uint8Array(32)))
-
 function common(kind: ProposalKind, i: ProposalInput, problems: string[], now: number) {
   if (isAddressEqual(i.proposer, zeroAddress)) problems.push('proposer is the zero address')
   if (isAddressEqual(i.collateralAddress, zeroAddress)) problems.push('collateralAddress is the zero address')
@@ -583,7 +596,8 @@ function checkExpiration(expiration: number, now: number, problems: string[]) {
 function checkAmount(category: number, id: bigint, amount: bigint, problems: string[]) {
   if (category === Category.ERC20 && id !== 0n) problems.push('ERC-20 collateral must have collateralId 0')
   if ((category === Category.ERC721 || category === Category.CryptoKitties) && amount !== 0n) problems.push('ERC-721 collateral must have collateralAmount 0')
-  if ((category === Category.ERC20 || category === Category.ERC1155) && amount <= 0n) problems.push('collateralAmount must be above 0')
+  if (category === Category.ERC20 && amount <= 0n) problems.push('collateralAmount must be above 0')
+  if (category === Category.ERC1155 && amount < 0n) problems.push('collateralAmount is negative')
 }
 function done<T>(kind: ProposalKind, proposal: T, problems: string[]): T {
   if (problems.length) throw new Error(`Invalid ${kind} proposal:\n- ${problems.join('\n- ')}`)
@@ -884,7 +898,8 @@ export async function checkProposal(pub: PublicClient, a: AcceptInput & { simula
         const intended = BigInt(v.intendedCreditAmount ?? 0n)
         const slip = BigInt(v.slippage ?? 0n)
         const inWindow = p.isOffer ? creditAmount >= intended && creditAmount <= intended + slip : creditAmount <= intended && creditAmount >= intended - slip
-        if (!inWindow) problems.push(`InvalidCreditAmount: the auction is at ${C(creditAmount)}, outside intended ${C(intended)} with slippage ${C(slip)}`)
+        if (!p.isOffer && slip > intended) problems.push(`Panic 0x11 (arithmetic underflow): slippage ${C(slip)} is above intendedCreditAmount ${C(intended)}; keep slippage <= intended for a request`)
+        else if (!inWindow) problems.push(`InvalidCreditAmount: the auction is at ${C(creditAmount)}, outside intended ${C(intended)} with slippage ${C(slip)}`)
         warnings.push('the Dutch auction amount changes every minute; the amounts below are for the latest block')
         break
       }
@@ -944,7 +959,9 @@ export async function checkProposal(pub: PublicClient, a: AcceptInput & { simula
         read({ address: c, abi: erc1155Abi, functionName: 'balanceOf', args: [borrower, collateralId] }),
         read({ address: c, abi: erc1155Abi, functionName: 'isApprovedForAll', args: [borrower, PWN.simpleLoan] }),
       ])
-      if (bal < collateralAmount) problems.push(`borrower ${borrower} holds ${bal} of collateral id ${collateralId}, needs ${collateralAmount}`)
+      // MultiToken moves 1 unit for ERC-1155 with amount 0 (used as an NFT).
+      const units = erc1155TransferAmount(collateralAmount)
+      if (bal < units) problems.push(`borrower ${borrower} holds ${bal} of collateral id ${collateralId}, needs ${units}`)
       if (!all) {
         if (!acceptorIsLender) approvalsNeeded.push({ token: c, spender: PWN.simpleLoan, amount: 0n, id: collateralId, call: `setApprovalForAll(${PWN.simpleLoan}, true)`, text: `setApprovalForAll(PWNSimpleLoan, true) on ${collInfo.symbol}` })
         else problems.push('borrower has not called setApprovalForAll(PWNSimpleLoan, true) on the collateral')
@@ -1034,7 +1051,7 @@ const DENOMINATION_NAME: Record<string, string> = Object.fromEntries(Object.entr
 
 function collateralText(category: number, coll: TokenInfo, id: bigint, amount: bigint): string {
   if (category === Category.ERC20) return formatTokenAmount(amount, coll)
-  if (category === Category.ERC1155) return `${amount} × ${coll.symbol} id ${id}`
+  if (category === Category.ERC1155) return `${erc1155TransferAmount(amount)} × ${coll.symbol} id ${id}`
   return `${coll.symbol} #${id}`
 }
 function interestText(apr: number, fixed: bigint, credit: TokenInfo): string {
@@ -1066,7 +1083,7 @@ export async function describeProposal(pub: PublicClient, kind: ProposalKind, pr
     case 'list': {
       const which = p.collateralIdsWhitelistMerkleRoot === zeroHash ? 'any id' : `an id from the whitelist with merkle root ${p.collateralIdsWhitelistMerkleRoot}`
       const what = p.collateralCategory === Category.ERC20 ? formatTokenAmount(p.collateralAmount, coll)
-        : p.collateralCategory === Category.ERC1155 ? `${p.collateralAmount} × ${coll.symbol}` : `one ${coll.symbol}`
+        : p.collateralCategory === Category.ERC1155 ? `${erc1155TransferAmount(p.collateralAmount)} × ${coll.symbol}` : `one ${coll.symbol}`
       lines.push(`Terms: ${verb} ${C(p.creditAmount)} against ${what} (${which}; the acceptor picks the id).`)
       break
     }
@@ -1167,6 +1184,7 @@ export const erc20Abi = parseAbi([
   'function decimals() view returns (uint8)',
   'function balanceOf(address) view returns (uint256)',
   'function allowance(address owner, address spender) view returns (uint256)',
+  'function approve(address spender, uint256 amount) returns (bool)',
 ])
 const erc721Abi = parseAbi([
   'function ownerOf(uint256 id) view returns (address)',

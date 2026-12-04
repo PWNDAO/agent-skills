@@ -6,13 +6,15 @@
 set -euo pipefail
 TYPED=$(mktemp); trap 'rm -f "$TYPED"' EXIT
 R=${RPC:-http://127.0.0.1:8545}
-SP=0xe624E7D33baC728bE2bdB606Da0018B6E05A84D9      # PWNSimpleLoanSimpleProposal
-LOAN=0x719A69d0dc67bd3Aa7648D4694081B3c87952797    # PWNSimpleLoan (also the vault)
-NONCES=0x972204fF33348ee6889B2d0A3967dB67d7b08e4c  # PWNRevokedNonce
+DEPLOYMENTS="$(cd "$(dirname "$0")/.." && pwd)/assets/deployments.json"
+CHAIN=$(cast chain-id --rpc-url $R)
+pwn() { jq -er --arg c "$CHAIN" --arg k "$1" '.[$c][$k]' "$DEPLOYMENTS"; }   # PWN address on this chain
+SP=$(pwn simpleLoanSimpleProposal)   # PWNSimpleLoanSimpleProposal
+LOAN=$(pwn simpleLoan)               # PWNSimpleLoan (also the vault)
+NONCES=$(pwn revokedNonce)           # PWNRevokedNonce
 WETH=0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2; USDC=0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48
 Z32=0x0000000000000000000000000000000000000000000000000000000000000000
 Z20=0x0000000000000000000000000000000000000000
-CHAIN=$(cast chain-id --rpc-url $R)
 
 LK=$(cast wallet new --json | jq -r '.[0].private_key'); LENDER=$(cast wallet address $LK)
 BK=$(cast wallet new --json | jq -r '.[0].private_key'); BORROWER=$(cast wallet address $BK)
