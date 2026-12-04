@@ -10,9 +10,10 @@
   "scripts": {
     "rehearsal": "node skills/pwn-protocol-v1-3/scripts/rehearsal.ts",
     "cast-flow": "skills/pwn-protocol-v1-3/scripts/cast-flow.sh",
-    "typecheck": "tsc --strict --noEmit --target es2022 --module nodenext --moduleResolution nodenext --allowImportingTsExtensions --skipLibCheck skills/pwn-protocol-v1-3/scripts/pwn-v1.3.ts skills/pwn-protocol-v1-3/scripts/rehearsal.ts skills/pwn-protocol-v1-3/scripts/pwn-cli.ts",
+    "typecheck": "tsc --strict --noEmit --target es2022 --module nodenext --moduleResolution nodenext --allowImportingTsExtensions --skipLibCheck skills/pwn-protocol-v1-3/scripts/pwn-v1.3.ts skills/pwn-protocol-v1-3/scripts/rehearsal.ts skills/pwn-protocol-v1-3/scripts/pwn-cli.ts evals/run.ts evals/tasks.ts",
     "cli-flow": "skills/pwn-protocol-v1-3/scripts/cli-flow.sh",
-    "pwn": "node skills/pwn-protocol-v1-3/scripts/pwn-cli.ts"
+    "pwn": "node skills/pwn-protocol-v1-3/scripts/pwn-cli.ts",
+    "evals": "node evals/run.ts"
   },
   "devDependencies": {
     "@types/node": "^22",

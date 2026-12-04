@@ -60,6 +60,12 @@ RPC=http://127.0.0.1:8545 npm run cli-flow    # also needs jq
 
 Restart anvil between runs: the rehearsal moves the fork's clock, so Chainlink prices go stale.
 
+[`evals/`](evals/README.md) tests the skill with real agents (Claude Code and Codex). The agents are given realistic tasks on a fork, such as signing an offer, accepting or refusing a proposal, or repaying. Each run is graded from chain state, the files the agent wrote and its transcript. Run it after changing `SKILL.md`:
+
+```sh
+FORK_URL=<ethereum RPC> npm run evals -- --agent claude
+```
+
 New skills go in `skills/<name>/SKILL.md`. The folder name must equal the `name` field in the frontmatter (lowercase letters, digits and single hyphens). Add each new skill to the table above and to `.claude-plugin/marketplace.json`.
 
 ## License

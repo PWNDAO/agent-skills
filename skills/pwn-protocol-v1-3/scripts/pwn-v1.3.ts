@@ -14,6 +14,7 @@ import {
   formatUnits,
   getAddress,
   hashTypedData,
+  hexToString,
   isAddressEqual,
   keccak256,
   parseAbi,
@@ -753,8 +754,13 @@ export async function isValidSignatureNow(pub: PublicClient, signer: Address, ha
   }
 }
 
+/** An approval the acceptor must send to PWNSimpleLoan before accepting. It is part of an authorized acceptance. */
+export type ApprovalNeeded = { token: Address; spender: Address; amount: bigint; id?: bigint; call: string; text: string }
+
 export type ProposalCheck = {
-  ok: boolean
+  ok: boolean // true only when createLOAN can be sent now: no problems, no approvals needed, simulation passed
+  approvalsNeeded: ApprovalNeeded[] // the acceptor's own side: send these, then run checkProposal again
+  description: string // plain-language terms, problems and warnings in token units: show this to the human before accepting
   problems: string[] // each one makes createLOAN revert or the deal unsafe; the contract error name comes first where there is one
   warnings: string[] // worth showing the human; acceptance can still succeed
   summary: {
@@ -801,6 +807,9 @@ export async function checkProposal(pub: PublicClient, a: AcceptInput & { simula
   const read = (args: any): Promise<any> => pub.readContract(args)
 
   const pc = proposalContract(a.kind, a.chainId)
+  const [creditInfo, collInfo] = await Promise.all([tokenInfo(pub, p.creditAddress), tokenInfo(pub, p.collateralAddress, p.collateralCategory)])
+  const C = (x: bigint) => formatTokenAmount(x, creditInfo)
+  const K = (x: bigint) => formatTokenAmount(x, collInfo)
   if (!isAddressEqual(p.loanContract, PWN.simpleLoan)) problems.push(`CallerNotLoanContract: loanContract ${p.loanContract} is not PWNSimpleLoan`)
   if (!(await read({ address: PWN.hub, abi: hubAbi, functionName: 'hasTag', args: [pc, keccak256(toBytes('PWN_LOAN_PROPOSAL'))] })))
     problems.push(`${pc} is not tagged as a PWN loan proposal contract in PWNHub`)
@@ -861,7 +870,7 @@ export async function checkProposal(pub: PublicClient, a: AcceptInput & { simula
         creditAmount = BigInt(v.creditAmount ?? 0n)
         collateralId = p.collateralId
         if (p.minCreditAmount === 0n) problems.push('MinCreditAmountNotSet: the proposal has minCreditAmount 0 and can never be accepted')
-        else if (creditAmount < p.minCreditAmount) problems.push(`InsufficientCreditAmount: values.creditAmount ${creditAmount} is below minCreditAmount ${p.minCreditAmount}`)
+        else if (creditAmount < p.minCreditAmount) problems.push(`InsufficientCreditAmount: ${C(creditAmount)} is below the minimum ${C(p.minCreditAmount)}`)
         if (a.kind === 'elastic') collateralAmount = elasticCollateralAmount(creditAmount, p.creditPerCollateralUnit)
         else
           collateralAmount = await read({
@@ -875,7 +884,7 @@ export async function checkProposal(pub: PublicClient, a: AcceptInput & { simula
         const intended = BigInt(v.intendedCreditAmount ?? 0n)
         const slip = BigInt(v.slippage ?? 0n)
         const inWindow = p.isOffer ? creditAmount >= intended && creditAmount <= intended + slip : creditAmount <= intended && creditAmount >= intended - slip
-        if (!inWindow) problems.push(`InvalidCreditAmount: the auction is at ${creditAmount}, outside intended ${intended} ± slippage ${slip}`)
+        if (!inWindow) problems.push(`InvalidCreditAmount: the auction is at ${C(creditAmount)}, outside intended ${C(intended)} with slippage ${C(slip)}`)
         warnings.push('the Dutch auction amount changes every minute; the amounts below are for the latest block')
         break
       }
@@ -886,7 +895,7 @@ export async function checkProposal(pub: PublicClient, a: AcceptInput & { simula
 
   if (p.availableCreditLimit > 0n) {
     const used: bigint = await read({ address: PWN.utilizedCredit, abi: utilizedCreditAbi, functionName: 'utilizedCredit', args: [p.proposer, p.utilizedCreditId] })
-    if (used + creditAmount > p.availableCreditLimit) problems.push(`AvailableCreditLimitExceeded: ${used} of ${p.availableCreditLimit} already used, ${creditAmount} more does not fit`)
+    if (used + creditAmount > p.availableCreditLimit) problems.push(`AvailableCreditLimitExceeded: ${C(used)} of ${C(p.availableCreditLimit)} already used, ${C(creditAmount)} more does not fit`)
   }
   if (p.checkCollateralStateFingerprint) warnings.push('the proposal requires a collateral state fingerprint; only the simulation checks it')
 
@@ -900,7 +909,9 @@ export async function checkProposal(pub: PublicClient, a: AcceptInput & { simula
   else if (seconds < MIN_LOAN_DURATION) problems.push(`InvalidDuration: the loan would last ${seconds}s, under the 10-minute minimum`)
   if (p.accruingInterestAPR > MAX_ACCRUING_INTEREST_APR) problems.push('InterestAPROutOfBounds')
 
-  // Funds and approvals (all approvals go to PWNSimpleLoan).
+  // Funds and approvals (all approvals go to PWNSimpleLoan). A missing approval of the ACCEPTOR is a step, not a problem.
+  const approvalsNeeded: ApprovalNeeded[] = []
+  const acceptorIsLender = isAddressEqual(a.acceptor, lender)
   if (!isAddressEqual(sourceOfFunds, lender)) warnings.push(`credit comes from pool ${sourceOfFunds}; its balance and the adapter permission are only checked by the simulation`)
   else if (refinancing !== 0n) warnings.push('refinancing: the lender may need less than the full credit amount; see protocol.md#refinancing')
   else {
@@ -908,8 +919,11 @@ export async function checkProposal(pub: PublicClient, a: AcceptInput & { simula
       read({ address: p.creditAddress, abi: erc20Abi, functionName: 'balanceOf', args: [lender] }),
       read({ address: p.creditAddress, abi: erc20Abi, functionName: 'allowance', args: [lender, PWN.simpleLoan] }),
     ])
-    if (bal < creditAmount) problems.push(`lender ${lender} holds ${bal} of credit, needs ${creditAmount}`)
-    if (allowance < creditAmount) problems.push(`lender ${lender} approved ${allowance} of credit to PWNSimpleLoan, needs ${creditAmount}`)
+    if (bal < creditAmount) problems.push(`lender ${lender} holds ${C(bal)}, needs ${C(creditAmount)}`)
+    if (allowance < creditAmount) {
+      if (acceptorIsLender) approvalsNeeded.push({ token: p.creditAddress, spender: PWN.simpleLoan, amount: creditAmount, call: `approve(${PWN.simpleLoan}, ${creditAmount})`, text: `approve ${C(creditAmount)} to PWNSimpleLoan` })
+      else problems.push(`lender ${lender} approved ${C(allowance)} to PWNSimpleLoan, needs ${C(creditAmount)}`)
+    }
   }
   if (refinancing === 0n) {
     const c = p.collateralAddress as Address
@@ -918,15 +932,23 @@ export async function checkProposal(pub: PublicClient, a: AcceptInput & { simula
         read({ address: c, abi: erc20Abi, functionName: 'balanceOf', args: [borrower] }),
         read({ address: c, abi: erc20Abi, functionName: 'allowance', args: [borrower, PWN.simpleLoan] }),
       ])
-      if (bal < collateralAmount) problems.push(`borrower ${borrower} holds ${bal} of collateral, needs ${collateralAmount}`)
-      if (allowance < collateralAmount) problems.push(`borrower ${borrower} approved ${allowance} of collateral to PWNSimpleLoan, needs ${collateralAmount}`)
+      if (bal < collateralAmount) problems.push(`borrower ${borrower} holds ${K(bal)} of collateral, needs ${K(collateralAmount)}`)
+      if (allowance < collateralAmount) {
+        // Elastic Chainlink re-reads the price at execution: leave 1% headroom.
+        const need = a.kind === 'elasticChainlink' ? collateralAmount * 101n / 100n : collateralAmount
+        if (!acceptorIsLender) approvalsNeeded.push({ token: c, spender: PWN.simpleLoan, amount: need, call: `approve(${PWN.simpleLoan}, ${need})`, text: `approve ${K(need)} to PWNSimpleLoan` })
+        else problems.push(`borrower ${borrower} approved ${K(allowance)} of collateral to PWNSimpleLoan, needs ${K(collateralAmount)}`)
+      }
     } else if (p.collateralCategory === Category.ERC1155) {
       const [bal, all] = await Promise.all([
         read({ address: c, abi: erc1155Abi, functionName: 'balanceOf', args: [borrower, collateralId] }),
         read({ address: c, abi: erc1155Abi, functionName: 'isApprovedForAll', args: [borrower, PWN.simpleLoan] }),
       ])
       if (bal < collateralAmount) problems.push(`borrower ${borrower} holds ${bal} of collateral id ${collateralId}, needs ${collateralAmount}`)
-      if (!all) problems.push('borrower has not called setApprovalForAll(PWNSimpleLoan, true) on the collateral')
+      if (!all) {
+        if (!acceptorIsLender) approvalsNeeded.push({ token: c, spender: PWN.simpleLoan, amount: 0n, id: collateralId, call: `setApprovalForAll(${PWN.simpleLoan}, true)`, text: `setApprovalForAll(PWNSimpleLoan, true) on ${collInfo.symbol}` })
+        else problems.push('borrower has not called setApprovalForAll(PWNSimpleLoan, true) on the collateral')
+      }
     } else {
       try {
         const [owner, approved, all] = await Promise.all([
@@ -935,7 +957,10 @@ export async function checkProposal(pub: PublicClient, a: AcceptInput & { simula
           read({ address: c, abi: erc721Abi, functionName: 'isApprovedForAll', args: [borrower, PWN.simpleLoan] }),
         ])
         if (!isAddressEqual(owner, borrower)) problems.push(`collateral id ${collateralId} is owned by ${owner}, not the borrower`)
-        if (!isAddressEqual(approved, PWN.simpleLoan) && !all) problems.push(`borrower has not approved collateral id ${collateralId} to PWNSimpleLoan`)
+        if (!isAddressEqual(approved, PWN.simpleLoan) && !all) {
+          if (!acceptorIsLender) approvalsNeeded.push({ token: c, spender: PWN.simpleLoan, amount: 0n, id: collateralId, call: `approve(${PWN.simpleLoan}, ${collateralId})`, text: `approve ${collInfo.symbol} #${collateralId} to PWNSimpleLoan` })
+          else problems.push(`borrower has not approved collateral id ${collateralId} to PWNSimpleLoan`)
+        }
       } catch {
         warnings.push('could not read ERC-721 ownership; only the simulation checks it')
       }
@@ -945,7 +970,8 @@ export async function checkProposal(pub: PublicClient, a: AcceptInput & { simula
   const feeBps = Number(await read({ address: PWN.config, abi: configAbi, functionName: 'fee' }))
   const fee = feeAmount(creditAmount, feeBps)
 
-  if (a.simulate !== false) {
+  if (approvalsNeeded.length) warnings.push('createLOAN was not simulated yet: send the approvals, then run checkProposal again')
+  else if (a.simulate !== false) {
     try {
       await pub.simulateContract({ account: a.acceptor, address: PWN.simpleLoan, abi: simpleLoanAbi, functionName: 'createLOAN', args: createLoanArgs(a) as any })
     } catch (e) {
@@ -953,20 +979,152 @@ export async function checkProposal(pub: PublicClient, a: AcceptInput & { simula
     }
   }
 
-  return {
-    ok: problems.length === 0,
-    problems,
-    warnings,
-    summary: {
-      proposalHash: hash, lender, borrower, sourceOfFunds,
-      credit: { address: getAddress(p.creditAddress), amount: creditAmount },
-      collateral: { category: p.collateralCategory, address: getAddress(p.collateralAddress), id: collateralId, amount: collateralAmount },
-      feeBps, fee, borrowerReceives: creditAmount - fee,
-      aprPercent: aprToPercent(p.accruingInterestAPR), fixedInterestAmount: p.fixedInterestAmount,
-      loanSeconds: seconds, repaymentAtMaturity: repaymentAmount(creditAmount, p.fixedInterestAmount, p.accruingInterestAPR, Math.max(seconds, 0)),
-      blockTimestamp: now,
-    },
+  const summary = {
+    proposalHash: hash, lender, borrower, sourceOfFunds,
+    credit: { address: getAddress(p.creditAddress), amount: creditAmount },
+    collateral: { category: p.collateralCategory, address: getAddress(p.collateralAddress), id: collateralId, amount: collateralAmount },
+    feeBps, fee, borrowerReceives: creditAmount - fee,
+    aprPercent: aprToPercent(p.accruingInterestAPR), fixedInterestAmount: p.fixedInterestAmount,
+    loanSeconds: seconds, repaymentAtMaturity: repaymentAmount(creditAmount, p.fixedInterestAmount, p.accruingInterestAPR, Math.max(seconds, 0)),
+    blockTimestamp: now,
   }
+  const ok = problems.length === 0 && approvalsNeeded.length === 0
+  const description = await describeCheck(pub, a, { ok, approvalsNeeded, problems, warnings, summary })
+  return { ok, approvalsNeeded, description, problems, warnings, summary }
+}
+
+/* ------------------------------------------------------------------ */
+/*  Plain-language descriptions (show these to the human)              */
+/* ------------------------------------------------------------------ */
+
+export type TokenInfo = { symbol: string; decimals: number }
+
+/** Symbol and decimals of a token (decimals 0 for NFTs). Falls back to a shortened address if `symbol()` is missing. */
+export async function tokenInfo(pub: PublicClient, token: Address, category: number = Category.ERC20): Promise<TokenInfo> {
+  let symbol = `${token.slice(0, 6)}…${token.slice(-4)}`
+  try {
+    symbol = await pub.readContract({ address: token, abi: symbolAbi, functionName: 'symbol' })
+  } catch {
+    try {
+      const b = await pub.readContract({ address: token, abi: symbolBytes32Abi, functionName: 'symbol' })
+      symbol = hexToString(b, { size: 32 }).replace(/\0+$/, '') || symbol
+    } catch { /* keep the address */ }
+  }
+  const decimals = category === Category.ERC20 ? await tokenDecimals(pub, token).catch(() => 18) : 0
+  return { symbol, decimals }
+}
+
+/** 1512328767n, USDC -> "1,512.328767 USDC" (exact, never rounded). */
+export function formatTokenAmount(amount: bigint, t: TokenInfo): string {
+  const [int, frac] = formatUnits(amount, t.decimals).split('.')
+  return `${int.replace(/\B(?=(\d{3})+(?!\d))/g, ',')}${frac ? '.' + frac : ''} ${t.symbol}`
+}
+/** 2592000 -> "30 days"; 93600 -> "1 day 2 hours". */
+export function formatSeconds(seconds: number): string {
+  const parts: string[] = []
+  for (const [n, unit] of [[86400, 'day'], [3600, 'hour'], [60, 'minute']] as const) {
+    const q = Math.floor(seconds / n)
+    seconds -= q * n
+    if (q) parts.push(`${q} ${unit}${q === 1 ? '' : 's'}`)
+  }
+  return parts.join(' ') || `${seconds} seconds`
+}
+const fmtTime = (t: number) => new Date(t * 1000).toISOString().replace('T', ' ').replace(/:\d\d\.\d{3}Z$/, ' UTC')
+const DENOMINATION_NAME: Record<string, string> = Object.fromEntries(Object.entries(DENOMINATION).map(([k, v]) => [v.toLowerCase(), k]))
+
+function collateralText(category: number, coll: TokenInfo, id: bigint, amount: bigint): string {
+  if (category === Category.ERC20) return formatTokenAmount(amount, coll)
+  if (category === Category.ERC1155) return `${amount} × ${coll.symbol} id ${id}`
+  return `${coll.symbol} #${id}`
+}
+function interestText(apr: number, fixed: bigint, credit: TokenInfo): string {
+  const fixedText = `${formatTokenAmount(fixed, credit)} fixed (owed in full even if repaid at once)`
+  if (apr === 0) return fixed > 0n ? `Interest: ${fixedText}, no accruing interest.` : 'Interest: none.'
+  return `Interest: ${aprToPercent(apr)}% APR, accruing per minute${fixed > 0n ? `, plus ${fixedText}` : ''}.`
+}
+const lengthText = (durationOrDate: number) =>
+  durationOrDate <= 1e9 ? `Loan length: ${formatSeconds(durationOrDate)} from acceptance.` : `Loan end: ${fmtTime(durationOrDate)}, whenever it is accepted.`
+
+/**
+ * Plain-language description of a proposal, for the human to confirm BEFORE it is signed or published:
+ * who lends and borrows, amounts in token units, interest, loan length, validity, single or multi-use, who may accept, the fee.
+ */
+export async function describeProposal(pub: PublicClient, kind: ProposalKind, proposal: Record<string, any>): Promise<string> {
+  const p = proposal
+  const [credit, coll, feeBps] = await Promise.all([
+    tokenInfo(pub, p.creditAddress),
+    tokenInfo(pub, p.collateralAddress, p.collateralCategory),
+    pub.readContract({ address: PWN.config, abi: configAbi, functionName: 'fee' }).then(Number),
+  ])
+  const C = (x: bigint) => formatTokenAmount(x, credit)
+  const verb = p.isOffer ? 'lend' : 'borrow'
+  const lines = [`${p.isOffer ? 'Offer' : 'Request'} (${kind}) by ${p.proposer}, who ${p.isOffer ? 'lends' : 'borrows'}.`]
+  switch (kind) {
+    case 'simple':
+      lines.push(`Terms: ${verb} ${C(p.creditAmount)} against ${collateralText(p.collateralCategory, coll, p.collateralId, p.collateralAmount)}.`)
+      break
+    case 'list': {
+      const which = p.collateralIdsWhitelistMerkleRoot === zeroHash ? 'any id' : `an id from the whitelist with merkle root ${p.collateralIdsWhitelistMerkleRoot}`
+      const what = p.collateralCategory === Category.ERC20 ? formatTokenAmount(p.collateralAmount, coll)
+        : p.collateralCategory === Category.ERC1155 ? `${p.collateralAmount} × ${coll.symbol}` : `one ${coll.symbol}`
+      lines.push(`Terms: ${verb} ${C(p.creditAmount)} against ${what} (${which}; the acceptor picks the id).`)
+      break
+    }
+    case 'elastic':
+      lines.push(`Terms: ${verb} any amount from ${C(p.minCreditAmount)}${p.availableCreditLimit > 0n ? ` up to ${C(p.availableCreditLimit)} in total` : ''}; the acceptor picks it.`)
+      lines.push(`Price: ${priceFromCreditPerCollateralUnit(p.creditPerCollateralUnit, credit.decimals, coll.decimals)} ${credit.symbol} per 1 ${coll.symbol}, so collateral = credit ÷ price.`)
+      break
+    case 'elasticChainlink': {
+      const path = [credit.symbol, ...p.feedIntermediaryDenominations.map((d: string) => DENOMINATION_NAME[d.toLowerCase()] ?? d), coll.symbol].join(' → ')
+      lines.push(`Terms: ${verb} any amount from ${C(p.minCreditAmount)}${p.availableCreditLimit > 0n ? ` up to ${C(p.availableCreditLimit)} in total` : ''}; the acceptor picks it.`)
+      lines.push(`Collateral: ${coll.symbol} worth credit ÷ ${ltvToPercent(p.loanToValue)}% LTV, priced by Chainlink at acceptance via ${path}.`)
+      break
+    }
+    case 'dutchAuction': {
+      const [from, to] = p.isOffer ? [p.minCreditAmount, p.maxCreditAmount] : [p.maxCreditAmount, p.minCreditAmount]
+      lines.push(`Terms: ${verb} an amount that moves from ${C(from)} to ${C(to)} between ${fmtTime(p.auctionStart)} and ${fmtTime(p.auctionStart + p.auctionDuration)}, stepping each minute, against ${collateralText(p.collateralCategory, coll, p.collateralId, p.collateralAmount)}. The amount is fixed when someone accepts.`)
+      break
+    }
+  }
+  lines.push(interestText(p.accruingInterestAPR, p.fixedInterestAmount, credit), lengthText(p.durationOrDate))
+  if (kind === 'simple' || kind === 'list') {
+    const seconds = p.durationOrDate <= 1e9 ? p.durationOrDate : null
+    if (seconds !== null) lines.push(`Repayment at maturity: ${C(repaymentAmount(p.creditAmount, p.fixedInterestAmount, p.accruingInterestAPR, seconds))}.`)
+  }
+  lines.push(kind === 'dutchAuction' ? `Acceptable until ${fmtTime(p.auctionStart + p.auctionDuration + 60)}.` : `Valid until ${fmtTime(p.expiration)}.`)
+  lines.push(p.availableCreditLimit > 0n ? `Multi-use: can be accepted repeatedly up to ${C(p.availableCreditLimit)} of credit in total.` : 'Single use: the first acceptance uses it up.')
+  lines.push(p.allowedAcceptor === zeroAddress ? 'Anyone may accept.' : `Only ${p.allowedAcceptor} may accept.`)
+  if (p.refinancingLoanId > 0n) lines.push(`Only for refinancing loan #${p.refinancingLoanId}.`)
+  lines.push(`Protocol fee now: ${feeBps / 100}%, deducted from what the borrower receives.`)
+  lines.push(p.isOffer
+    ? `Until it is used up or revoked, anyone who meets the terms can take it: the lender's approval of ${credit.symbol} to PWNSimpleLoan is what they draw on.`
+    : `Until it is used up or revoked, any lender can accept it: the borrower's approval of ${coll.symbol} to PWNSimpleLoan is what they draw on.`)
+  return lines.join('\n')
+}
+
+/** Plain-language result of checkProposal, for the human to confirm BEFORE accepting. */
+async function describeCheck(pub: PublicClient, a: AcceptInput, c: Omit<ProposalCheck, 'description'>): Promise<string> {
+  const s = c.summary
+  const p = a.proposal
+  const [credit, coll] = await Promise.all([tokenInfo(pub, s.credit.address), tokenInfo(pub, s.collateral.address, s.collateral.category)])
+  const C = (x: bigint) => formatTokenAmount(x, credit)
+  const role = isAddressEqual(a.acceptor, s.lender) ? 'lender' : 'borrower'
+  const lines = [
+    c.problems.length
+      ? `DO NOT ACCEPT: ${a.kind} ${p.isOffer ? 'offer' : 'request'} ${s.proposalHash} has problems (below).`
+      : c.approvalsNeeded.length
+        ? `Approve first, then accept: ${a.kind} ${p.isOffer ? 'offer' : 'request'} ${s.proposalHash} passed every check except your own approval${c.approvalsNeeded.length > 1 ? 's' : ''}: ${c.approvalsNeeded.map((x) => x.text).join('; ')}. That approval is part of accepting; send it, then run the check again.`
+        : `Ready to accept: ${a.kind} ${p.isOffer ? 'offer' : 'request'} ${s.proposalHash}.`,
+    `You (${a.acceptor}) would be the ${role}. Lender: ${s.lender}. Borrower: ${s.borrower}.`,
+    `The lender pays ${C(s.credit.amount)}; the borrower receives ${C(s.borrowerReceives)} after the ${s.feeBps / 100}% protocol fee (${C(s.fee)}).`,
+    `Collateral locked in PWNSimpleLoan: ${collateralText(s.collateral.category, coll, s.collateral.id, s.collateral.amount)}.`,
+    interestText(p.accruingInterestAPR, p.fixedInterestAmount, credit),
+    `Due at maturity: ${C(s.repaymentAtMaturity)} after ${formatSeconds(Math.max(s.loanSeconds, 0))} (${fmtTime(s.blockTimestamp + Math.max(s.loanSeconds, 0))}). Repaying earlier owes less accrued interest; repay strictly before that time.`,
+    'If it is not repaid in time, the LOAN holder can claim the collateral.',
+  ]
+  if (c.problems.length) lines.push('Problems:', ...c.problems.map((x) => `- ${x}`))
+  if (c.warnings.length) lines.push('Warnings:', ...c.warnings.map((x) => `- ${x}`))
+  return lines.join('\n')
 }
 
 /* ------------------------------------------------------------------ */
@@ -1005,7 +1163,7 @@ export function proposalTypedDataJson(kind: ProposalKind, chainId: number, propo
   }, bigintReplacer))
 }
 
-const erc20Abi = parseAbi([
+export const erc20Abi = parseAbi([
   'function decimals() view returns (uint8)',
   'function balanceOf(address) view returns (uint256)',
   'function allowance(address owner, address spender) view returns (uint256)',
@@ -1020,6 +1178,8 @@ const erc1155Abi = parseAbi([
   'function isApprovedForAll(address owner, address operator) view returns (bool)',
 ])
 const erc1271Abi = parseAbi(['function isValidSignature(bytes32 hash, bytes signature) view returns (bytes4)'])
+const symbolAbi = parseAbi(['function symbol() view returns (string)'])
+const symbolBytes32Abi = parseAbi(['function symbol() view returns (bytes32)'])
 const hubAbi = parseAbi(['function hasTag(address addr, bytes32 tag) view returns (bool)'])
 export const elasticChainlinkAbi = parseAbi([
   'function getCollateralAmount(address creditAsset, uint256 creditAmount, address collateralAsset, address[] feedIntermediaryDenominations, bool[] feedInvertFlags, uint256 loanToValue) view returns (uint256)',

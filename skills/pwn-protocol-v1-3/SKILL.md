@@ -27,6 +27,8 @@ This skill covers **v1.3**, which is the `master` branch of `PWNDAO/pwn_protocol
 
 The public docs (dev-docs.pwn.xyz) mix in v1.2 material (permits) and v1.4 material (`acceptorController`). Where they disagree with this skill or the Solidity source, the source wins. See [references/sdk-api-docs.md](references/sdk-api-docs.md#docs-vs-v13).
 
+**Paths:** `scripts/`, `references/` and `assets/` are relative to this skill's directory, the folder that holds this `SKILL.md`, not your working directory. Run `node <skill dir>/scripts/pwn-cli.ts`, and import `<skill dir>/scripts/pwn-v1.3.ts` by path (or copy it next to your script: it needs only `viem@2`). Don't use a copy from anywhere else. The source is [PWNDAO/agent-skills](https://github.com/PWNDAO/agent-skills).
+
 ## Contracts (same address on every chain unless noted)
 
 | Contract | Address | Role |
@@ -75,7 +77,11 @@ Don't convert units by hand. `scripts/pwn-v1.3.ts` has helpers that throw instea
 
 ## Safety rules
 
-1. **Every transaction moves real funds.** Before you sign or send on a live chain, show the human the terms in human units: assets, amounts, APR, LTV, duration and expiration, and who is lender and who is borrower. Get confirmation unless the human explicitly authorized that exact action.
+1. **Every transaction moves real funds.** Before you sign or send on a live chain, show the human the terms in human units and get their confirmation, unless they explicitly authorized that exact action.
+   - Before signing or publishing, show `describeProposal(pub, kind, proposal)`, or `description` from `pwn-cli.ts build`.
+   - Before accepting, show `check.description` from `checkProposal`, or `description` from `pwn-cli.ts check`.
+   - Both state the roles, amounts in token units, interest, loan length, validity and fee. Never show raw base units to the human.
+   - **Authorizing a deal covers the exact approval it needs.** When the human has authorized publishing a proposal or accepting one, send the `approve` to `PWNSimpleLoan` for exactly what that deal draws without asking again. Without it, the authorized deal cannot happen. An approval beyond that needs its own confirmation: unlimited, larger than the deal, or for another asset.
 2. **Rehearse on a fork first:** `anvil --fork-url $RPC`, then run your flow against `http://127.0.0.1:8545`. Before any real accept, `eth_call`/simulate the `createLOAN`.
 3. **Verify addresses** against [assets/deployments.json](assets/deployments.json) or on-chain (`VERSION()`, and `PWNHub.hasTag(addr, keccak256("PWN_LOAN_PROPOSAL"))`). Never trust a `loanContract` or `proposalContract` address taken from someone else's proposal data.
 4. **Approve only what the action needs.** An open offer stays fillable as long as your allowance and balance cover it. With an unlimited approval, a forgotten multi-use or never-revoked offer can lend out far more than intended.
@@ -112,15 +118,21 @@ Field-by-field structs, acceptor values and the maths are in [references/proposa
    | Discovery | emits `ProposalMade(hash, proposer, proposal)`, so anyone can find it | you must hand the struct and signature to the acceptor (PWN's app uses its own backend) |
    | Acceptance | accepted with an empty `signature` | |
 
-4. Approve the asset you will give: lenders approve the credit, borrowers the collateral. Approve it to **`PWNSimpleLoan`**, and keep balance and allowance in place until the proposal is used up or revoked.
+4. Approve the asset you will give to **`PWNSimpleLoan`**: lenders approve the credit, borrowers the collateral. This is part of the authorized action (safety rule 1). Keep the balance and allowance in place until the proposal is used up or revoked. The exact amount:
+   - Simple and List: `creditAmount` for an offer, or `collateralAmount` for a request;
+   - multi-use (`availableCreditLimit > 0`): `availableCreditLimit`;
+   - single-use Elastic or Elastic Chainlink offer: the most you will lend in one acceptance. **The allowance is the only cap** on the amount the borrower picks;
+   - Dutch auction: `maxCreditAmount` for an offer, or `collateralAmount` for a request.
+
+**Done when** the proposal is published (signed, or `ProposalMade` emitted) **and** the proposer's balance and allowance to `PWNSimpleLoan` cover the step 4 amount. Without the approval, every acceptance reverts. Don't hand the approval back to the human as a to-do: they authorized the proposal.
 
 Build the struct with a builder: `buildSimpleProposal`, `buildListProposal`, `buildElasticProposal`, `buildElasticChainlinkProposal` or `buildDutchAuctionProposal`.
 - A builder throws on anything the contracts would reject: a duration under 10 minutes, `minCreditAmount` 0, a bad Chainlink path, a malformed auction, and so on.
 - It sets `proposerSpecHash` for offers, a random nonce, `loanContract`, and a private `utilizedCreditId` for multi-use proposals.
 
 ```ts
-import { PWN, Category, buildSimpleProposal, proposalTypedData, proposalAbi, revokedNonceAbi, parseAmount, tokenDecimals,
-         aprFromPercent, loanDuration, parseDuration } from './scripts/pwn-v1.3.ts'
+import { PWN, Category, buildSimpleProposal, proposalTypedData, proposalAbi, revokedNonceAbi, erc20Abi, parseAmount, tokenDecimals,
+         aprFromPercent, loanDuration, parseDuration } from '<skill dir>/scripts/pwn-v1.3.ts'
 const offer = buildSimpleProposal({
   proposer: lender, isOffer: true,
   nonceSpace: await pub.readContract({ address: PWN.revokedNonce, abi: revokedNonceAbi, functionName: 'currentNonceSpace', args: [lender] }),
@@ -130,7 +142,10 @@ const offer = buildSimpleProposal({
 }, { now: nowSec })   // pass the block time on forks
 const signature = await wallet.signTypedData(proposalTypedData('simple', chainId, offer))   // off-chain
 // or: await wallet.writeContract({ address: PWN.simpleProposal, abi: proposalAbi('simple'), functionName: 'makeProposal', args: [offer as any] })
+await wallet.writeContract({ address: USDC, abi: erc20Abi, functionName: 'approve', args: [PWN.simpleLoan, offer.creditAmount] })   // step 4
 ```
+
+Show `await describeProposal(pub, 'simple', offer)` to the human and get their OK before signing.
 
 Without TypeScript, `node scripts/pwn-cli.ts build simple --proposer 0x… --offer --collateral erc20:<WETH> --collateral-amount 1 --credit <USDC> --credit-amount 1500 --apr 10 --duration 30d --rpc $RPC` prints the proposal and its typed data. Sign the typed data with `cast wallet sign --data` or any wallet.
 
@@ -140,10 +155,11 @@ Without TypeScript, `node scripts/pwn-cli.ts build simple --proposer 0x… --off
 2. **Validate with `checkProposal(pub, { kind, chainId, proposal, acceptor, values, signature })`.**
    - It checks, in the contract's order: the contracts, the hash against `getProposalHash`, the signature (ECDSA, EIP-2098 or EIP-1271), refinancing, expiration, the nonce, `allowedAcceptor`, the acceptor values, the credit limit, the lender spec hash, the duration, and both sides' balances and approvals.
    - It then simulates `createLOAN` from the acceptor.
-   - `ok` is true only if nothing failed. Each problem starts with the contract error it would cause.
-   - Show `summary` to the human. It has the lender and borrower, the amounts, the fee, what the borrower receives, the APR, the loan length and the repayment at maturity.
-   - The CLI runs the same check: `node scripts/pwn-cli.ts check proposal.json --acceptor 0x… --signature 0x… --rpc $RPC`. It exits with 1 on any problem and prints `createLoan.{to,data}` to send.
-3. Approve your side to `PWNSimpleLoan`:
+   - `ok` is true only when `createLOAN` can be sent now. Each problem starts with the contract error it would cause: **don't accept** while there are problems.
+   - Your own missing approval is not a problem: it comes back in `approvalsNeeded`, as `{ token, amount, call, text }`, and the description starts "Approve first". Send exactly those approvals (step 3), then run the check again. The simulation runs only after that.
+   - Show `description` to the human: plain text in token units, starting "Ready to accept" or "DO NOT ACCEPT". It covers the roles, the amounts, the fee, what the borrower receives, the APR, the amount due at maturity, and every problem and warning. `summary` holds the same data as numbers.
+   - The CLI runs the same check: `node scripts/pwn-cli.ts check proposal.json --acceptor 0x… --signature 0x… --rpc $RPC`. It exits with 0 when ready (send `createLoan.data` to `createLoan.to`), with 3 when only your own approvals are missing (send `approvalsNeeded`, then check again), and with 1 when there are problems.
+3. Approve your side to `PWNSimpleLoan`. This is part of the authorized acceptance (safety rule 1). The amount `checkProposal` reports as needed:
    - borrower: the collateral, for Elastic Chainlink with headroom because the price is read at execution;
    - lender: the credit.
 4. Call `createLOAN(...createLoanArgs({ kind, chainId, proposal, acceptor, values, signature }))`. The arguments are:
@@ -202,6 +218,7 @@ Full recipes, including Elastic Chainlink quoting, List merkle proofs, Dutch auc
   - unit helpers (`aprFromPercent`, `ltvFromPercent`, `parseAmount`, `tokenDecimals`, `creditPerCollateralUnit`, `parseDuration`, `loanDuration`, `loanEndsAt`, `repaymentAmount`, `feeAmount`);
   - validated builders for every proposal type (`buildSimpleProposal` and so on);
   - `checkProposal` (the pre-accept checklist plus a simulation), `createLoanArgs` and `createLoanCalldata`;
+  - `describeProposal` and `checkProposal(...).description`, plain-language terms for the human, plus `formatTokenAmount` and `tokenInfo`;
   - `dutchAuctionCreditAt` and `dutchAuctionValues`;
   - `proposalHash`, `encodeProposalData`, `lenderSpecHash`, `isValidSignatureNow`;
   - merkle helpers, JSON helpers (`proposalFromJson`, `proposalTypedDataJson`);

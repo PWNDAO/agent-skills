@@ -6,7 +6,7 @@ import { parseArgs } from 'node:util'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { createPublicClient, decodeErrorResult, getAddress, http, isAddress, isHex, type Address, type Hex } from 'viem'
 import {
-  PWN, Category, DENOMINATION, type ProposalKind, aprFromPercent, bigintReplacer, buildDutchAuctionProposal, buildElasticChainlinkProposal,
+  PWN, Category, DENOMINATION, type ProposalKind, aprFromPercent, bigintReplacer, describeProposal, buildDutchAuctionProposal, buildElasticChainlinkProposal,
   buildElasticProposal, buildListProposal, buildSimpleProposal, checkProposal, collateralIdLeaf, createLoanCalldata, creditPerCollateralUnit,
   dutchAuctionValues, loanDuration, loanEndsAt, ltvFromPercent, merkleTree, parseAmount, parseDuration, proposalContract, proposalFromJson,
   proposalHash, proposalTypedDataJson, pwnErrorsAbi, revokedNonceAbi, tokenDecimals,
@@ -15,12 +15,16 @@ import {
 const HELP = `PWN v1.3 CLI (no keys; prints JSON)
 
   node pwn-cli.ts build <simple|list|elastic|elastic-chainlink|dutch-auction> [options]
-      Builds and validates a proposal; prints {kind, chainId, proposalContract, proposalHash, proposal, typedData}.
+      Builds and validates a proposal; prints {kind, chainId, proposalContract, proposalHash, description, proposal, typedData}.
+      Show "description" to the human and get their OK before signing.
       Sign "typedData" with eth_signTypedData_v4 or: jq .typedData p.json > td.json && cast wallet sign --data --from-file td.json
       Publish on-chain instead with makeProposal(proposal) on proposalContract.
   node pwn-cli.ts check <proposal.json> --acceptor <address> [options]
-      Runs every pre-accept check and simulates createLOAN. Prints {ok, problems, warnings, summary, createLoan: {to, data}}.
-      Exit code 1 if a problem was found. Send createLoan.data to createLoan.to from the acceptor, e.g. cast send <to> <data>.
+      Runs every pre-accept check and simulates createLOAN. Prints {ok, approvalsNeeded, description, problems, warnings, summary, createLoan: {to, data}}.
+      Show "description" to the human and get their OK before sending.
+      Exit 0: ready, send createLoan.data to createLoan.to from the acceptor (e.g. cast send <to> <data>).
+      Exit 3: only your own approvals are missing: send each approvalsNeeded[].call to its token, then check again.
+      Exit 1: problems; do not accept.
   node pwn-cli.ts decode-error <revert data hex>
       Decodes a PWN custom error.
 
@@ -161,6 +165,7 @@ async function build(kindArg: string) {
   }
   out({
     kind, chainId, proposalContract: proposalContract(kind, chainId), proposalHash: proposalHash(kind, chainId, proposal),
+    description: await describeProposal(pub, kind, proposal), // show this to the human before signing
     proposal, ...extra, typedData: proposalTypedDataJson(kind, chainId, proposal),
   }, o.out)
 }
@@ -201,7 +206,8 @@ async function check(file: string) {
   }
   const result = await checkProposal(pub, { ...accept, simulate: !o['no-simulate'] })
   out({ ...result, values, createLoan: { to: PWN.simpleLoan, data: createLoanCalldata(accept) } }, o.out)
-  if (!result.ok) process.exit(1)
+  if (result.problems.length) process.exit(1)
+  if (result.approvalsNeeded.length) process.exit(3)
 }
 
 function decodeError(data: string) {

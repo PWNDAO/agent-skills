@@ -12,9 +12,11 @@ import { PWN, proposalContract, proposalHash, encodeProposalData, proposalAbi, s
 `checkProposal` runs this whole list and then simulates `createLOAN`:
 
 ```ts
-const check = await checkProposal(pub, { kind, chainId, proposal, acceptor, values, signature, inclusionProof })
-if (!check.ok) throw new Error(check.problems.join('\n'))   // each problem starts with the contract error it would cause
-// show check.summary (amounts, fee, borrowerReceives, aprPercent, loanSeconds, repaymentAtMaturity) and check.warnings to the human
+let check = await checkProposal(pub, { kind, chainId, proposal, acceptor, values, signature, inclusionProof })
+if (check.problems.length) throw new Error(check.problems.join('\n'))   // each problem starts with the contract error it would cause
+for (const x of check.approvalsNeeded) { /* your own side: send x.call to x.token (exactly x.amount), then: */ }
+check = await checkProposal(pub, { kind, chainId, proposal, acceptor, values, signature, inclusionProof })   // now simulates createLOAN
+console.log(check.description)   // show this to the human: roles, amounts in token units, fee, APR, amount due, warnings
 ```
 
 The CLI does the same: `node scripts/pwn-cli.ts check proposal.json --acceptor 0x… [--signature 0x…] --rpc $RPC`.

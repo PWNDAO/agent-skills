@@ -20,7 +20,7 @@ import {
   merkleTree, collateralIdLeaf, multiproposalTypedData, baseDefaults, randomNonce, configAbi,
   buildSimpleProposal, buildListProposal, buildElasticProposal, buildElasticChainlinkProposal, buildDutchAuctionProposal,
   checkProposal, createLoanArgs, dutchAuctionValues, aprFromPercent, aprToPercent, ltvFromPercent, ltvToPercent, parseAmount,
-  creditPerCollateralUnit, priceFromCreditPerCollateralUnit, elasticCollateralAmount, parseDuration, loanDuration, loanEndsAt, repaymentAmount,
+  describeProposal, formatTokenAmount, formatSeconds, creditPerCollateralUnit, priceFromCreditPerCollateralUnit, elasticCollateralAmount, parseDuration, loanDuration, loanEndsAt, repaymentAmount,
 } from './pwn-v1.3.ts'
 
 const RPC = process.env.RPC ?? 'http://127.0.0.1:8545'
@@ -370,6 +370,10 @@ async function main() {
   const cs = await checkProposal(pub, so1)
   ok(cs.ok, `simple: checkProposal ok with a 64-byte signature (${cs.problems.join('; ') || 'no problems'})`)
   ok(cs.summary.borrowerReceives === parseAmount('700', 6) - feeOf(parseAmount('700', 6)) && cs.summary.aprPercent === '9.5', 'summary shows what the borrower receives and the APR')
+  const dso = await describeProposal(pub, 'simple', so)
+  ok(dso.includes('lend 700 USDC against 1 WETH') && dso.includes('9.5% APR') && dso.includes('20 days from acceptance') && dso.includes('Single use'), 'describeProposal states the offer in token units')
+  ok(cs.description.startsWith('Ready to accept') && cs.description.includes('would be the borrower') && cs.description.includes('Due at maturity: 703.'), 'checkProposal description states role and amount due')
+  ok(formatTokenAmount(1_512_328_767n, { symbol: 'USDC', decimals: 6 }) === '1,512.328767 USDC' && formatSeconds(93600) === '1 day 2 hours', 'formatting is exact')
   const idS = loanIdFrom(await accept(B, so1))
   ok((await checkProposal(pub, so1)).problems.some((x) => x.startsWith('NonceNotUsable')), 'checkProposal flags the used single-use offer')
   await test.increaseTime({ seconds: 3 * 86400 + 7 }); await test.mine({ blocks: 1 })
@@ -401,6 +405,7 @@ async function main() {
   const er1 = { kind: 'elastic' as const, chainId, proposal: er, acceptor: lender.address, values: { creditAmount: parseAmount('400', 6) } }
   const ce = await checkProposal(pub, er1)
   ok(ce.ok && ce.summary.collateral.amount === parseAmount('0.2', 18), 'elastic (on-chain request): checkProposal ok, collateral 0.2 WETH')
+  ok((await describeProposal(pub, 'elastic', er)).includes('Price: 2000 USDC per 1 WETH'), 'describeProposal states the elastic price')
   ok(ce.summary.loanSeconds > 9 * 86400 && ce.summary.loanSeconds <= 10 * 86400, 'a fixed end date is reported as the remaining loan seconds')
   const wE = await bal(WETH, borrower.address)
   await accept(L, er1)
@@ -433,7 +438,24 @@ async function main() {
     creditAmount: parseAmount('100', 6), durationOrDate: loanDuration(parseDuration('7d')), expiration: tN + 3600,
   }, { now: tN })
   const fc = await checkProposal(pub, { kind: 'simple', chainId, proposal: fo, acceptor: borrower.address, signature: await signSimple(wallet(fourth), fo) })
-  ok(!fc.ok && fc.problems.some((x) => x.includes('approved 0 of credit')) && fc.problems.some((x) => x.startsWith('simulation of createLOAN reverted')), 'checkProposal flags a missing lender approval')
+  ok(fc.description.startsWith('DO NOT ACCEPT') && fc.description.includes('Problems:'), 'a failing check says DO NOT ACCEPT and lists problems')
+  // The acceptor's own missing approval is a step, not a problem
+  await send(B, { address: WETH, abi: erc20, functionName: 'approve', args: [PWN.simpleLoan, 0n] })
+  tN = await now()
+  const ao = buildSimpleProposal({
+    ...weth(lender.address, true), nonceSpace: await nonceSpace(lender.address), collateralAmount: parseAmount('0.3', 18),
+    creditAmount: parseAmount('100', 6), durationOrDate: loanDuration(parseDuration('7d')), expiration: tN + 3600,
+  }, { now: tN })
+  const ao1 = { kind: 'simple' as const, chainId, proposal: ao, acceptor: borrower.address, signature: await signSimple(L, ao) }
+  const ca = await checkProposal(pub, ao1)
+  ok(!ca.ok && ca.problems.length === 0 && ca.approvalsNeeded.length === 1 && ca.approvalsNeeded[0].amount === parseAmount('0.3', 18) && ca.description.startsWith('Approve first'),
+    "the acceptor's own missing approval is returned in approvalsNeeded, not as a problem")
+  await send(B, { address: ca.approvalsNeeded[0].token, abi: erc20, functionName: 'approve', args: [PWN.simpleLoan, ca.approvalsNeeded[0].amount] })
+  const ca2 = await checkProposal(pub, ao1)
+  ok(ca2.ok && ca2.description.startsWith('Ready to accept'), 'after that exact approval the check is ready')
+  await accept(B, ao1)
+  await send(B, { address: WETH, abi: erc20, functionName: 'approve', args: [PWN.simpleLoan, maxUint256] })
+  ok(!fc.ok && fc.problems.some((x) => x.includes('approved 0 USDC to PWNSimpleLoan')) && fc.problems.some((x) => x.startsWith('simulation of createLOAN reverted')), 'checkProposal flags a missing lender approval')
 
   console.log('ALL OK')
 }
