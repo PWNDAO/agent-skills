@@ -34,7 +34,7 @@ const signature = await walletClient.signTypedData(typed)               // eth_s
 **Wallet JSON**: `types` includes `EIP712Domain` with the fields `name, version, chainId, verifyingContract`.
 - Numbers may be strings.
 - Arrays (Elastic Chainlink) are plain JSON arrays.
-- Foundry signs the same JSON with `cast wallet sign --data --from-file typed.json` (add `--account`/`--ledger`).
+- Foundry signs the same JSON with `cast wallet sign --data --from-file typed.json` (add `--account`/`--ledger`). `proposalTypedDataJson(kind, chainId, proposal)` and `pwn-cli.ts build` produce that JSON, including `EIP712Domain` and bigints as strings.
 - On an EOA, signing the raw digest with `cast wallet sign --no-hash <proposalHash>` gives the identical signature. Prefer typed data, so that hardware wallets show the fields.
 
 **Accepted signature formats** (`PWNSignatureChecker`):

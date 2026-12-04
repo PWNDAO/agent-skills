@@ -3,11 +3,23 @@
 The snippets use viem together with `scripts/pwn-v1.3.ts`. `pub` is a `PublicClient` and `wallet` is a `WalletClient`. Accepting every proposal type, repay, claim, extend, refinance and `callerSpec.revokeNonce` run end to end in `scripts/rehearsal.ts`, so look there for complete, asserted code. The standalone revoke calls in [Cancel or revoke](#cancel-or-revoke) are not rehearsed.
 
 ```ts
-import { PWN, proposalContract, proposalHash, encodeProposalData, proposalAbi, simpleLoanAbi,
-         revokedNonceAbi, utilizedCreditAbi, configAbi, lenderSpecHash, merkleTree, collateralIdLeaf } from './pwn-v1.3.ts'
+import { PWN, proposalContract, proposalHash, encodeProposalData, proposalAbi, simpleLoanAbi, checkProposal, createLoanArgs,
+         dutchAuctionValues, revokedNonceAbi, utilizedCreditAbi, configAbi, lenderSpecHash, merkleTree, collateralIdLeaf } from './pwn-v1.3.ts'
 ```
 
 ## Pre-accept checklist
+
+`checkProposal` runs this whole list and then simulates `createLOAN`:
+
+```ts
+const check = await checkProposal(pub, { kind, chainId, proposal, acceptor, values, signature, inclusionProof })
+if (!check.ok) throw new Error(check.problems.join('\n'))   // each problem starts with the contract error it would cause
+// show check.summary (amounts, fee, borrowerReceives, aprPercent, loanSeconds, repaymentAtMaturity) and check.warnings to the human
+```
+
+The CLI does the same: `node scripts/pwn-cli.ts check proposal.json --acceptor 0x… [--signature 0x…] --rpc $RPC`.
+
+What it checks, by hand:
 
 1. **Identify the type and contract.**
    - `proposalSpec.proposalContract` must be the deployed contract for that type on this chain.
@@ -42,6 +54,8 @@ const [usable, used, fee] = await Promise.all([
 ```
 
 ## Accept: the generic call
+
+`createLoanArgs({ kind, chainId, proposal, acceptor, values, signature, inclusionProof, sourceOfFunds, refinancingLoanId, revokeNonce })` builds these arguments, and `createLoanCalldata(...)` gives the raw calldata for other tools. Written out:
 
 ```ts
 const { request } = await pub.simulateContract({
@@ -91,15 +105,9 @@ const need = await pub.readContract({ address: proposalContract('elasticChainlin
 **Dutch auction at the next block:**
 
 ```ts
-// identical to the contract's getCreditAmount(proposal, t); valid for auctionStart <= t < auctionStart + auctionDuration + 60
-const creditAt = (p, t: number) => {
-  const step = (p.maxCreditAmount - p.minCreditAmount) * BigInt(Math.floor((t - p.auctionStart) / 60)) / BigInt(p.auctionDuration / 60)
-  return p.isOffer ? p.minCreditAmount + step : p.maxCreditAmount - step
-}
 const t = Number((await pub.getBlock()).timestamp)   // latest block: inclusion happens at or after it
-const intended = creditAt(p, t)
-const slippage = creditAt(p, t + 120) - intended   // offer: amount grows; tolerate ~2 minutes of drift
-// request: amount falls, so set intended = creditAt(p, t) and slippage = intended - creditAt(p, t + 120)
+const values = dutchAuctionValues(p, t, 120)          // { intendedCreditAmount, slippage } tolerating 2 minutes of price movement
+// dutchAuctionCreditAt(p, t) is the contract's getCreditAmount(proposal, t), including its reverts
 ```
 
 **Multiproposal leaf:** pass the leaf's own struct in `proposalData`, plus `proposalInclusionProof = tree.proof(index)` and the root signature.

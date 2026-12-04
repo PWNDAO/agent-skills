@@ -5,10 +5,12 @@
 // Simple request (on-chain makeProposal) -> accept -> LOAN transfer -> extension -> repay -> claim;
 // multiproposal (one sig, shared nonce); List proposal merkle proof; Elastic request; Dutch auction; default -> claim;
 // expected reverts (zero lender spec hash, Expired, AcceptorIsProposer); refinance by a new lender with callerSpec.revokeNonce;
-// refinance where the new lender already holds the LOAN (original lender: net only; not original: full amount + claimLOAN).
+// refinance where the new lender already holds the LOAN (original lender: net only; not original: full amount + claimLOAN);
+// unit helpers; proposal builders, checkProposal (incl. a 64-byte signature) and createLoanArgs for every type.
 import {
   createPublicClient, createTestClient, createWalletClient, http, parseAbi, parseUnits, maxUint256,
   parseEventLogs, zeroHash, zeroAddress, type Address, type Hex,
+  parseSignature, signatureToCompactSignature, serializeCompactSignature,
 } from 'viem'
 import { mainnet } from 'viem/chains'
 import { privateKeyToAccount, generatePrivateKey } from 'viem/accounts'
@@ -16,6 +18,9 @@ import {
   PWN, DENOMINATION, Category, proposalContract, proposalTypedData, proposalHash, encodeProposalData,
   proposalAbi, simpleLoanAbi, revokedNonceAbi, utilizedCreditAbi, lenderSpecHash, extensionTypedData,
   merkleTree, collateralIdLeaf, multiproposalTypedData, baseDefaults, randomNonce, configAbi,
+  buildSimpleProposal, buildListProposal, buildElasticProposal, buildElasticChainlinkProposal, buildDutchAuctionProposal,
+  checkProposal, createLoanArgs, dutchAuctionValues, aprFromPercent, aprToPercent, ltvFromPercent, ltvToPercent, parseAmount,
+  creditPerCollateralUnit, priceFromCreditPerCollateralUnit, elasticCollateralAmount, parseDuration, loanDuration, loanEndsAt, repaymentAmount,
 } from './pwn-v1.3.ts'
 
 const RPC = process.env.RPC ?? 'http://127.0.0.1:8545'
@@ -74,16 +79,14 @@ async function main() {
   console.log('1. elastic chainlink offer (off-chain signature)')
   const ecp = proposalContract('elasticChainlink', chainId)
   const t0 = await now()
-  const ec = {
-    ...baseDefaults(lender.address, await nonceSpace(lender.address)),
-    collateralCategory: Category.ERC20, collateralAddress: WETH, collateralId: 0n,
-    creditAddress: USDC,
+  // The builder validates the struct and sets proposerSpecHash, nonce, loanContract and a random utilizedCreditId.
+  const ec = buildElasticChainlinkProposal({
+    proposer: lender.address, nonceSpace: await nonceSpace(lender.address), isOffer: true,
+    collateralCategory: Category.ERC20, collateralAddress: WETH, creditAddress: USDC,
     feedIntermediaryDenominations: [DENOMINATION.USD], feedInvertFlags: [false, true], // USDC->USD, then USD->ETH via inverted ETH/USD
-    loanToValue: 7000n, minCreditAmount: parseUnits('100', 6),
-    availableCreditLimit: parseUnits('5000', 6), utilizedCreditId: zeroHash,
-    accruingInterestAPR: 1200, durationOrDate: 30 * 86400, expiration: t0 + 7 * 86400,
-    proposerSpecHash: lenderSpecHash(lender.address), isOffer: true,
-  }
+    loanToValue: ltvFromPercent(70), minCreditAmount: parseUnits('100', 6), availableCreditLimit: parseUnits('5000', 6),
+    accruingInterestAPR: aprFromPercent(12), durationOrDate: loanDuration(parseDuration('30d')), expiration: t0 + 7 * 86400,
+  }, { now: t0, chainId })
   const h = proposalHash('elasticChainlink', chainId, ec)
   const onchain = await pub.readContract({ address: ecp, abi: proposalAbi('elasticChainlink'), functionName: 'getProposalHash', args: [ec as any] })
   ok(h === onchain, `local hash == getProposalHash (${h.slice(0, 10)}…)`)
@@ -100,10 +103,17 @@ async function main() {
   })
   const id1 = loanIdFrom(r1)
   ok(wethBefore - (await bal(WETH, borrower.address)) === quote, `collateral pulled == quote; loanId ${id1}`)
-  const used = await pub.readContract({ address: PWN.utilizedCredit, abi: utilizedCreditAbi, functionName: 'utilizedCredit', args: [lender.address, zeroHash] })
+  const used = await pub.readContract({ address: PWN.utilizedCredit, abi: utilizedCreditAbi, functionName: 'utilizedCredit', args: [lender.address, ec.utilizedCreditId] })
   ok(used >= creditAmount, `utilized credit tracked (${used})`)
   const nonceStill = await pub.readContract({ address: PWN.revokedNonce, abi: revokedNonceAbi, functionName: 'isNonceUsable', args: [lender.address, ec.nonceSpace, ec.nonce] })
   ok(nonceStill, 'multi-use proposal keeps nonce usable')
+  // checkProposal runs the pre-accept checklist and simulates createLOAN (here: before the fork's clock moves and prices go stale)
+  const c500 = await checkProposal(pub, { kind: 'elasticChainlink', chainId, proposal: ec, acceptor: borrower.address, signature: sig, values: { creditAmount: parseUnits('500', 6) } })
+  ok(c500.ok, `checkProposal ok for another 500 USDC (${c500.problems.join('; ') || 'no problems'})`)
+  const quote500 = await pub.readContract({ address: ecp, abi: ecAbi, functionName: 'getCollateralAmount', args: [USDC, parseUnits('500', 6), WETH, [DENOMINATION.USD], [false, true], 7000n] })
+  ok(c500.summary.collateral.amount === quote500, 'checkProposal collateral == on-chain Chainlink quote')
+  const c4500 = await checkProposal(pub, { kind: 'elasticChainlink', chainId, proposal: ec, acceptor: borrower.address, signature: sig, values: { creditAmount: parseUnits('4500', 6) } })
+  ok(c4500.problems.some((x) => x.startsWith('AvailableCreditLimitExceeded')), 'checkProposal flags a fill above the remaining credit limit')
 
   // repay after ~5 days: interest accrues per minute
   await test.increaseTime({ seconds: 5 * 86400 }); await test.mine({ blocks: 1 })
@@ -328,6 +338,102 @@ async function main() {
   const tB2 = await bal(USDC, third.address)
   await send(T, { address: PWN.simpleLoan, abi: simpleLoanAbi, functionName: 'claimLOAN', args: [idB2] })
   ok((await bal(USDC, third.address)) - tB2 === debtB2, 'holder claimed the old debt with claimLOAN')
+
+  /* 12. Unit helpers (pure) */
+  console.log('12. unit helpers')
+  const throws = (f: () => unknown) => { try { f(); return false } catch { return true } }
+  ok(aprFromPercent(12.5) === 1250 && aprFromPercent('0.01') === 1 && aprToPercent(1250) === '12.5', 'APR percent <-> 2 decimals')
+  ok(throws(() => aprFromPercent('12.345')) && throws(() => aprFromPercent(160001)), 'APR rejects 3 decimals and values above the maximum')
+  ok(ltvFromPercent(70) === 7000n && ltvToPercent(7525n) === '75.25', 'LTV percent <-> 4 decimals')
+  const cpcu = creditPerCollateralUnit('1500', 6, 18)
+  ok(cpcu === parseUnits('1500', 6) * 10n ** 38n / parseUnits('1', 18) && priceFromCreditPerCollateralUnit(cpcu, 6, 18) === '1500', 'creditPerCollateralUnit round-trips')
+  ok(elasticCollateralAmount(parseUnits('300', 6), cpcu) === parseUnits('0.2', 18), 'elastic collateral: 300 USDC at 1500 = 0.2 WETH')
+  ok(parseDuration('30d') === 30 * 86400 && parseDuration('90m') === 5400 && throws(() => loanDuration(300)), 'durations, with the 10-minute minimum')
+  ok(parseAmount('1500.5', 6) === 1_500_500_000n && throws(() => parseAmount('0.0000001', 6)), 'amounts never round silently')
+
+  /* 13. Builders + checkProposal + createLoanArgs */
+  console.log('13. builders, checkProposal and createLoanArgs')
+  const accept = (w: ReturnType<typeof wallet>, a: Parameters<typeof createLoanArgs>[0]) =>
+    send(w, { address: PWN.simpleLoan, abi: simpleLoanAbi, functionName: 'createLOAN', args: createLoanArgs(a) as any })
+  const weth = (proposer: Address, isOffer: boolean) => ({ proposer, isOffer, collateralCategory: Category.ERC20, collateralAddress: WETH, creditAddress: USDC })
+  let tN = await now()
+  ok(throws(() => buildSimpleProposal({ ...weth(lender.address, true), nonceSpace: 0n, durationOrDate: 300, collateralAmount: 1n, creditAmount: 1n, expiration: tN + 60 }, { now: tN })), 'builder rejects a 5-minute loan')
+  ok(throws(() => buildElasticProposal({ ...weth(lender.address, true), nonceSpace: 0n, durationOrDate: 86400, creditPerCollateralUnit: cpcu, minCreditAmount: 0n, expiration: tN + 60 }, { now: tN })), 'builder rejects minCreditAmount 0')
+
+  // Simple offer from human units, signed as a compact 64-byte (EIP-2098) signature
+  const so = buildSimpleProposal({
+    ...weth(lender.address, true), nonceSpace: await nonceSpace(lender.address), collateralAmount: parseAmount('1', 18),
+    creditAmount: parseAmount('700', 6), accruingInterestAPR: aprFromPercent('9.5'), durationOrDate: loanDuration(parseDuration('20d')), expiration: tN + 3600,
+  }, { now: tN })
+  const soSig = serializeCompactSignature(signatureToCompactSignature(parseSignature(await signSimple(L, so))))
+  const so1 = { kind: 'simple' as const, chainId, proposal: so, acceptor: borrower.address, signature: soSig }
+  const cs = await checkProposal(pub, so1)
+  ok(cs.ok, `simple: checkProposal ok with a 64-byte signature (${cs.problems.join('; ') || 'no problems'})`)
+  ok(cs.summary.borrowerReceives === parseAmount('700', 6) - feeOf(parseAmount('700', 6)) && cs.summary.aprPercent === '9.5', 'summary shows what the borrower receives and the APR')
+  const idS = loanIdFrom(await accept(B, so1))
+  ok((await checkProposal(pub, so1)).problems.some((x) => x.startsWith('NonceNotUsable')), 'checkProposal flags the used single-use offer')
+  await test.increaseTime({ seconds: 3 * 86400 + 7 }); await test.mine({ blocks: 1 })
+  const dueS = await pub.readContract({ address: PWN.simpleLoan, abi: simpleLoanAbi, functionName: 'loanRepaymentAmount', args: [idS] })
+  ok(dueS === repaymentAmount(parseAmount('700', 6), 0n, aprFromPercent('9.5'), (await now()) - (await getLoan(idS))[1]), 'repaymentAmount == loanRepaymentAmount after 3 days')
+
+  // List offer with a whitelist
+  tN = await now()
+  const wl = [0n, 5n, 9n]
+  const lo = buildListProposal({
+    ...weth(lender.address, true), nonceSpace: await nonceSpace(lender.address), whitelist: wl, collateralAmount: parseAmount('0.1', 18),
+    creditAmount: parseAmount('50', 6), durationOrDate: loanDuration(parseDuration('7d')), expiration: tN + 3600,
+  }, { now: tN })
+  const loSig = await L.signTypedData(proposalTypedData('list', chainId, lo) as any)
+  const wlTree = merkleTree(wl.map(collateralIdLeaf))
+  const loBad = await checkProposal(pub, { kind: 'list', chainId, proposal: lo, acceptor: borrower.address, signature: loSig, values: { collateralId: 7n, merkleInclusionProof: wlTree.proof(0) } })
+  ok(loBad.problems.some((x) => x.startsWith('CollateralIdNotWhitelisted')), 'checkProposal flags an id outside the whitelist')
+  const lo1 = { kind: 'list' as const, chainId, proposal: lo, acceptor: borrower.address, signature: loSig, values: { collateralId: 0n, merkleInclusionProof: wlTree.proof(0) } }
+  ok((await checkProposal(pub, lo1)).ok, 'list: checkProposal ok with a whitelisted id')
+  await accept(B, lo1)
+
+  // Elastic request made on-chain, with a fixed loan end date; the lender accepts
+  tN = await now()
+  const er = buildElasticProposal({
+    ...weth(borrower.address, false), nonceSpace: await nonceSpace(borrower.address), creditPerCollateralUnit: creditPerCollateralUnit('2000', 6, 18),
+    minCreditAmount: parseAmount('100', 6), accruingInterestAPR: aprFromPercent(5), durationOrDate: loanEndsAt(tN + 10 * 86400), expiration: tN + 3600,
+  }, { now: tN })
+  await send(B, { address: PWN.elasticProposal, abi: proposalAbi('elastic'), functionName: 'makeProposal', args: [er as any] })
+  const er1 = { kind: 'elastic' as const, chainId, proposal: er, acceptor: lender.address, values: { creditAmount: parseAmount('400', 6) } }
+  const ce = await checkProposal(pub, er1)
+  ok(ce.ok && ce.summary.collateral.amount === parseAmount('0.2', 18), 'elastic (on-chain request): checkProposal ok, collateral 0.2 WETH')
+  ok(ce.summary.loanSeconds > 9 * 86400 && ce.summary.loanSeconds <= 10 * 86400, 'a fixed end date is reported as the remaining loan seconds')
+  const wE = await bal(WETH, borrower.address)
+  await accept(L, er1)
+  ok(wE - (await bal(WETH, borrower.address)) === ce.summary.collateral.amount, 'collateral pulled == checkProposal summary')
+
+  // Dutch auction offer: acceptor values from dutchAuctionValues
+  tN = await now()
+  const da = buildDutchAuctionProposal({
+    ...weth(lender.address, true), nonceSpace: await nonceSpace(lender.address), collateralAmount: parseAmount('1', 18),
+    minCreditAmount: parseAmount('1000', 6), maxCreditAmount: parseAmount('2000', 6), accruingInterestAPR: aprFromPercent(10),
+    durationOrDate: loanDuration(parseDuration('30d')), auctionStart: tN, auctionDuration: parseDuration('10m'),
+  }, { now: tN })
+  const daSig = await L.signTypedData(proposalTypedData('dutchAuction', chainId, da) as any)
+  await test.increaseTime({ seconds: 240 }); await test.mine({ blocks: 1 })
+  const da1 = { kind: 'dutchAuction' as const, chainId, proposal: da, acceptor: borrower.address, signature: daSig, values: dutchAuctionValues(da, await now()) }
+  const cd = await checkProposal(pub, da1)
+  ok(cd.ok, `dutch auction: checkProposal ok (${cd.problems.join('; ') || 'no problems'})`)
+  const uD = await bal(USDC, borrower.address)
+  await accept(B, da1)
+  const gotD = (await bal(USDC, borrower.address)) - uD
+  ok(gotD >= da1.values.intendedCreditAmount && gotD <= da1.values.intendedCreditAmount + da1.values.slippage, `borrower received ${gotD} within the intended window`)
+
+  // A lender that never approved the credit: checkProposal names the cause, and its simulation agrees
+  const fourth = privateKeyToAccount(generatePrivateKey())
+  await test.setBalance({ address: fourth.address, value: parseUnits('1', 18) })
+  await setUsdc(fourth.address, parseAmount('1000', 6))
+  tN = await now()
+  const fo = buildSimpleProposal({
+    ...weth(fourth.address, true), nonceSpace: await nonceSpace(fourth.address), collateralAmount: parseAmount('0.1', 18),
+    creditAmount: parseAmount('100', 6), durationOrDate: loanDuration(parseDuration('7d')), expiration: tN + 3600,
+  }, { now: tN })
+  const fc = await checkProposal(pub, { kind: 'simple', chainId, proposal: fo, acceptor: borrower.address, signature: await signSimple(wallet(fourth), fo) })
+  ok(!fc.ok && fc.problems.some((x) => x.includes('approved 0 of credit')) && fc.problems.some((x) => x.startsWith('simulation of createLOAN reverted')), 'checkProposal flags a missing lender approval')
 
   console.log('ALL OK')
 }

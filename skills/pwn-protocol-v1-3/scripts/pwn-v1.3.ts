@@ -4,12 +4,25 @@
 import {
   type Address,
   type Hex,
+  type PublicClient,
+  BaseError,
+  ContractFunctionRevertedError,
+  compactSignatureToSignature,
   encodeAbiParameters,
+  encodeFunctionData,
   encodePacked,
+  formatUnits,
+  getAddress,
   hashTypedData,
+  isAddressEqual,
   keccak256,
   parseAbi,
   parseAbiParameters,
+  parseCompactSignature,
+  recoverAddress,
+  serializeSignature,
+  size,
+  toBytes,
   toHex,
   zeroAddress,
   zeroHash,
@@ -398,3 +411,616 @@ export function baseDefaults(proposer: Address, nonceSpace: bigint) {
     loanContract: PWN.simpleLoan,
   }
 }
+
+/* ------------------------------------------------------------------ */
+/*  Units: human values <-> on-chain fields                            */
+/* ------------------------------------------------------------------ */
+
+export const MAX_ACCRUING_INTEREST_APR = 16_000_000 // 160 000 % with 2 decimals
+export const MIN_LOAN_DURATION = 600 // seconds (PWNSimpleLoan.MIN_LOAN_DURATION)
+export const CREDIT_PER_COLLATERAL_UNIT_DENOMINATOR = 10n ** 38n
+const MINUTES_IN_YEAR = 525_600n
+const APR_DENOMINATOR = 100n * MINUTES_IN_YEAR * 100n // PWNSimpleLoan.ACCRUING_INTEREST_APR_DENOMINATOR
+
+/** Exact decimal string -> integer scaled by 10^decimals. Throws instead of rounding. */
+export function parseDecimal(value: number | string, decimals: number, what = 'value'): bigint {
+  const text = String(value).trim()
+  if (!/^\d+(\.\d+)?$/.test(text)) throw new Error(`${what}: "${value}" is not a non-negative decimal number (pass large or tiny numbers as strings)`)
+  const [int, frac = ''] = text.split('.')
+  if (/[1-9]/.test(frac.slice(decimals))) throw new Error(`${what}: "${value}" has more than ${decimals} decimal places`)
+  return BigInt(int + frac.slice(0, decimals).padEnd(decimals, '0'))
+}
+
+/** APR in percent -> `accruingInterestAPR` (2 decimals): aprFromPercent(12.5) === 1250. */
+export function aprFromPercent(percent: number | string): number {
+  const apr = parseDecimal(percent, 2, 'APR %')
+  if (apr > BigInt(MAX_ACCRUING_INTEREST_APR)) throw new Error(`APR ${percent}% is above the contract maximum of 160000%`)
+  return Number(apr)
+}
+export const aprToPercent = (apr: number): string => formatUnits(BigInt(apr), 2)
+
+/** LTV in percent -> `loanToValue` (4 decimals of a ratio): ltvFromPercent(70) === 7000n. */
+export function ltvFromPercent(percent: number | string): bigint {
+  const ltv = parseDecimal(percent, 2, 'LTV %')
+  if (ltv === 0n) throw new Error('LTV must be above 0')
+  return ltv
+}
+export const ltvToPercent = (ltv: bigint): string => formatUnits(ltv, 2)
+
+/** Token amount in whole units -> base units: parseAmount('1500.5', 6) === 1500500000n. */
+export const parseAmount = (amount: number | string, decimals: number): bigint => parseDecimal(amount, decimals, 'amount')
+export const formatAmount = (amount: bigint, decimals: number): string => formatUnits(amount, decimals)
+
+/** Reads `decimals()` of an ERC-20. Never assume 18: USDC and USDT have 6, WBTC has 8. */
+export async function tokenDecimals(pub: PublicClient, token: Address): Promise<number> {
+  return Number(await pub.readContract({ address: token, abi: erc20Abi, functionName: 'decimals' }))
+}
+
+/**
+ * Elastic price -> `creditPerCollateralUnit`.
+ * `price` is how many whole credit tokens one whole collateral token is worth: '1500' USDC per WETH.
+ */
+export function creditPerCollateralUnit(price: number | string, creditDecimals: number, collateralDecimals: number): bigint {
+  const v = parseDecimal(price, creditDecimals, 'price') * CREDIT_PER_COLLATERAL_UNIT_DENOMINATOR / 10n ** BigInt(collateralDecimals)
+  if (v === 0n) throw new Error(`price ${price} is too small: creditPerCollateralUnit rounds to 0`)
+  return v
+}
+/** `creditPerCollateralUnit` -> price in whole credit tokens per whole collateral token (rounded down, for display). */
+export function priceFromCreditPerCollateralUnit(cpcu: bigint, creditDecimals: number, collateralDecimals: number): string {
+  return formatUnits(cpcu * 10n ** BigInt(collateralDecimals) / CREDIT_PER_COLLATERAL_UNIT_DENOMINATOR, creditDecimals)
+}
+/** Collateral an Elastic proposal takes for `creditAmount`, as the contract computes it (rounded down). */
+export function elasticCollateralAmount(creditAmount: bigint, cpcu: bigint): bigint {
+  if (cpcu === 0n) throw new Error('ZeroCreditPerCollateralUnit')
+  return creditAmount * CREDIT_PER_COLLATERAL_UNIT_DENOMINATOR / cpcu
+}
+
+const DURATION_UNIT: Record<string, number> = { s: 1, m: 60, h: 3600, d: 86400, w: 604800 }
+/** '30d', '12h', '90m', '2w', '45s' or plain seconds -> seconds. */
+export function parseDuration(text: string | number): number {
+  const m = /^(\d+)\s*([smhdw]?)$/.exec(String(text).trim())
+  if (!m) throw new Error(`duration "${text}": use a number with an optional unit s, m, h, d or w, e.g. 30d`)
+  return Number(m[1]) * DURATION_UNIT[m[2] || 's']
+}
+/** Loan length in seconds -> `durationOrDate`. The loan then runs this long from acceptance. */
+export function loanDuration(seconds: number): number {
+  if (!Number.isInteger(seconds) || seconds < MIN_LOAN_DURATION) throw new Error(`loan duration ${seconds}s is below the 10-minute minimum`)
+  if (seconds > 1e9) throw new Error('loan duration above 1e9 seconds would be read as a date; use loanEndsAt')
+  return seconds
+}
+/** Fixed loan end -> `durationOrDate`. The loan defaults at this time whenever it is accepted. */
+export function loanEndsAt(date: Date | number): number {
+  const t = typeof date === 'number' ? date : Math.floor(date.getTime() / 1000)
+  if (!Number.isInteger(t) || t <= 1e9 || t >= 2 ** 32) throw new Error(`loan end ${date} is not a unix time between 2001 and 2106`)
+  return t
+}
+/** `durationOrDate` -> seconds the loan would run if accepted at `now` (negative if the end date has passed). */
+export const loanSeconds = (durationOrDate: number, now: number): number =>
+  durationOrDate <= 1e9 ? durationOrDate : durationOrDate - now
+
+/** Debt after the loan ran `seconds`: principal + fixed interest + accrued interest, exactly as PWNSimpleLoan computes it. */
+export function repaymentAmount(principal: bigint, fixedInterestAmount: bigint, accruingInterestAPR: number, seconds: number): bigint {
+  if (accruingInterestAPR === 0) return principal + fixedInterestAmount
+  const minutes = BigInt(Math.floor(seconds / 60))
+  return principal + fixedInterestAmount + principal * BigInt(accruingInterestAPR) * minutes / APR_DENOMINATOR
+}
+/** Protocol fee taken from the credit at origination: mulDiv(amount, feeBps, 1e4). */
+export const feeAmount = (amount: bigint, feeBps: number): bigint => amount * BigInt(feeBps) / 10_000n
+
+/* ------------------------------------------------------------------ */
+/*  Builders: validated proposal structs                               */
+/* ------------------------------------------------------------------ */
+
+/** Fields shared by every proposal type. Amounts are base units; use the unit helpers above to get them. */
+export type ProposalInput = {
+  proposer: Address
+  nonceSpace: bigint // PWNRevokedNonce.currentNonceSpace(proposer)
+  isOffer: boolean // true: proposer lends. false: proposer borrows
+  collateralCategory: number // Category.*
+  collateralAddress: Address
+  creditAddress: Address
+  durationOrDate: number // loanDuration(...) or loanEndsAt(...)
+  accruingInterestAPR?: number // aprFromPercent(...); default 0
+  fixedInterestAmount?: bigint // default 0
+  sourceOfFunds?: Address // offers only; default proposer. Use a pool address for pool-sourced lending
+  availableCreditLimit?: bigint // 0 (default) = single use; > 0 = multi-use up to this total credit
+  utilizedCreditId?: Hex // multi-use only; default: a random id, so the limit is not shared with other proposals
+  allowedAcceptor?: Address // default: anyone
+  refinancingLoanId?: bigint // default 0
+  nonce?: bigint // default random. Reuse one nonce to make proposals mutually exclusive
+  collateralStateFingerprint?: Hex // set it to require this collateral state at acceptance
+}
+type Options = { now?: number } // unix seconds; default: the local clock. Pass the block time on forks
+
+const randomBytes32 = (): Hex => toHex(crypto.getRandomValues(new Uint8Array(32)))
+
+function common(kind: ProposalKind, i: ProposalInput, problems: string[], now: number) {
+  if (isAddressEqual(i.proposer, zeroAddress)) problems.push('proposer is the zero address')
+  if (isAddressEqual(i.collateralAddress, zeroAddress)) problems.push('collateralAddress is the zero address')
+  if (isAddressEqual(i.creditAddress, zeroAddress)) problems.push('creditAddress is the zero address')
+  if (![0, 1, 2, 3].includes(i.collateralCategory)) problems.push(`collateralCategory ${i.collateralCategory} is not 0-3`)
+  const apr = i.accruingInterestAPR ?? 0
+  if (!Number.isInteger(apr) || apr < 0 || apr > MAX_ACCRUING_INTEREST_APR) problems.push(`accruingInterestAPR ${apr} is not an integer 0-${MAX_ACCRUING_INTEREST_APR} (2 decimals: 1000 = 10%)`)
+  const d = i.durationOrDate
+  if (!Number.isInteger(d) || d < 0 || d >= 2 ** 32) problems.push(`durationOrDate ${d} is not a uint32`)
+  else if (d <= 1e9 && d < MIN_LOAN_DURATION) problems.push(`loan duration ${d}s is below the 10-minute minimum (InvalidDuration)`)
+  else if (d > 1e9 && d < now + MIN_LOAN_DURATION) problems.push(`loan end ${new Date(d * 1000).toISOString()} is in the past or less than 10 minutes away`)
+  if (!i.isOffer && i.sourceOfFunds) problems.push('sourceOfFunds is for offers; a request names no lender (the accepting lender supplies it)')
+  if (i.isOffer && i.sourceOfFunds && isAddressEqual(i.sourceOfFunds, zeroAddress)) problems.push('sourceOfFunds is the zero address')
+  const limit = i.availableCreditLimit ?? 0n
+  if (limit < 0n) problems.push('availableCreditLimit is negative')
+  if (limit === 0n && i.utilizedCreditId && i.utilizedCreditId !== zeroHash) problems.push('utilizedCreditId only matters with availableCreditLimit > 0')
+  const elastic = kind === 'elastic' || kind === 'elasticChainlink'
+  if (elastic && (i.collateralCategory === Category.ERC721 || i.collateralCategory === Category.CryptoKitties)) problems.push(`${kind} proposals compute a collateral amount, so the collateral must be ERC-20 or ERC-1155`)
+  return {
+    collateralCategory: i.collateralCategory,
+    collateralAddress: getAddress(i.collateralAddress),
+    checkCollateralStateFingerprint: i.collateralStateFingerprint !== undefined,
+    collateralStateFingerprint: i.collateralStateFingerprint ?? zeroHash,
+    creditAddress: getAddress(i.creditAddress),
+    availableCreditLimit: limit,
+    utilizedCreditId: limit > 0n ? (i.utilizedCreditId ?? randomBytes32()) : zeroHash,
+    fixedInterestAmount: i.fixedInterestAmount ?? 0n,
+    accruingInterestAPR: apr,
+    durationOrDate: d,
+    allowedAcceptor: i.allowedAcceptor ? getAddress(i.allowedAcceptor) : zeroAddress,
+    proposer: getAddress(i.proposer),
+    // An offer without the lender spec hash can never be accepted (InvalidLenderSpecHash). Requests leave it 0.
+    proposerSpecHash: i.isOffer ? lenderSpecHash(getAddress(i.sourceOfFunds ?? i.proposer)) : zeroHash,
+    isOffer: i.isOffer,
+    refinancingLoanId: i.refinancingLoanId ?? 0n,
+    nonceSpace: i.nonceSpace,
+    nonce: i.nonce ?? randomNonce(),
+    loanContract: PWN.simpleLoan as Address,
+  }
+}
+
+function checkExpiration(expiration: number, now: number, problems: string[]) {
+  if (!Number.isInteger(expiration) || expiration <= now) problems.push(`expiration ${expiration} is not in the future (now ${now})`)
+  else if (expiration >= 2 ** 40) problems.push('expiration does not fit uint40')
+}
+function checkAmount(category: number, id: bigint, amount: bigint, problems: string[]) {
+  if (category === Category.ERC20 && id !== 0n) problems.push('ERC-20 collateral must have collateralId 0')
+  if ((category === Category.ERC721 || category === Category.CryptoKitties) && amount !== 0n) problems.push('ERC-721 collateral must have collateralAmount 0')
+  if ((category === Category.ERC20 || category === Category.ERC1155) && amount <= 0n) problems.push('collateralAmount must be above 0')
+}
+function done<T>(kind: ProposalKind, proposal: T, problems: string[]): T {
+  if (problems.length) throw new Error(`Invalid ${kind} proposal:\n- ${problems.join('\n- ')}`)
+  return proposal
+}
+const nowOf = (o?: Options) => o?.now ?? Math.floor(Date.now() / 1000)
+
+/** Fixed collateral for a fixed credit amount. */
+export function buildSimpleProposal(i: ProposalInput & { collateralId?: bigint; collateralAmount: bigint; creditAmount: bigint; expiration: number }, o?: Options): SimpleProposal {
+  const problems: string[] = []
+  const now = nowOf(o)
+  const base = common('simple', i, problems, now)
+  const collateralId = i.collateralId ?? 0n
+  checkAmount(i.collateralCategory, collateralId, i.collateralAmount, problems)
+  if (i.creditAmount <= 0n) problems.push('creditAmount must be above 0')
+  checkExpiration(i.expiration, now, problems)
+  return done('simple', { ...base, collateralId, collateralAmount: i.collateralAmount, creditAmount: i.creditAmount, expiration: i.expiration }, problems)
+}
+
+/** Any collateral id from a whitelist. Pass `whitelist` (ids) to build the merkle root, or omit it to accept any id. */
+export function buildListProposal(i: ProposalInput & { whitelist?: bigint[]; collateralAmount: bigint; creditAmount: bigint; expiration: number }, o?: Options): ListProposal {
+  const problems: string[] = []
+  const now = nowOf(o)
+  const base = common('list', i, problems, now)
+  if (i.whitelist && i.whitelist.length === 0) problems.push('whitelist is empty; omit it to accept any id')
+  checkAmount(i.collateralCategory, 0n, i.collateralAmount, problems)
+  if (i.creditAmount <= 0n) problems.push('creditAmount must be above 0')
+  checkExpiration(i.expiration, now, problems)
+  const root = i.whitelist?.length ? merkleTree(i.whitelist.map(collateralIdLeaf)).root : zeroHash
+  return done('list', { ...base, collateralIdsWhitelistMerkleRoot: root, collateralAmount: i.collateralAmount, creditAmount: i.creditAmount, expiration: i.expiration }, problems)
+}
+
+/** Acceptor picks the credit amount; collateral follows a fixed price (`creditPerCollateralUnit(...)`). */
+export function buildElasticProposal(i: ProposalInput & { collateralId?: bigint; creditPerCollateralUnit: bigint; minCreditAmount: bigint; expiration: number }, o?: Options): ElasticProposal {
+  const problems: string[] = []
+  const now = nowOf(o)
+  const base = common('elastic', i, problems, now)
+  if (i.creditPerCollateralUnit <= 0n) problems.push('creditPerCollateralUnit must be above 0 (ZeroCreditPerCollateralUnit)')
+  if (i.minCreditAmount <= 0n) problems.push('minCreditAmount must be above 0 (MinCreditAmountNotSet)')
+  const collateralId = i.collateralId ?? 0n
+  if (i.collateralCategory === Category.ERC20 && collateralId !== 0n) problems.push('ERC-20 collateral must have collateralId 0')
+  checkExpiration(i.expiration, now, problems)
+  return done('elastic', { ...base, collateralId, creditPerCollateralUnit: i.creditPerCollateralUnit, minCreditAmount: i.minCreditAmount, expiration: i.expiration }, problems)
+}
+
+/** Acceptor picks the credit amount; collateral = Chainlink value of the credit / LTV (`ltvFromPercent(...)`). */
+export function buildElasticChainlinkProposal(i: ProposalInput & {
+  collateralId?: bigint; feedIntermediaryDenominations: Address[]; feedInvertFlags: boolean[]; loanToValue: bigint; minCreditAmount: bigint; expiration: number
+}, o?: Options & { chainId?: number }): ElasticChainlinkProposal {
+  const problems: string[] = []
+  const now = nowOf(o)
+  const base = common('elasticChainlink', i, problems, now)
+  if (o?.chainId !== undefined && !ELASTIC_CHAINLINK_PROPOSAL[o.chainId]) problems.push(`Elastic Chainlink proposal is not deployed on chain ${o.chainId}`)
+  if (i.feedIntermediaryDenominations.length > 4) problems.push('at most 4 feedIntermediaryDenominations (IntermediaryDenominationsOutOfBounds)')
+  if (i.feedInvertFlags.length !== i.feedIntermediaryDenominations.length + 1) problems.push('feedInvertFlags must have one more entry than feedIntermediaryDenominations (ChainlinkInvalidInputLenghts)')
+  if (i.loanToValue <= 0n) problems.push('loanToValue must be above 0 (4 decimals: 7000 = 70%)')
+  if (i.minCreditAmount <= 0n) problems.push('minCreditAmount must be above 0 (MinCreditAmountNotSet)')
+  const collateralId = i.collateralId ?? 0n
+  if (i.collateralCategory === Category.ERC20 && collateralId !== 0n) problems.push('ERC-20 collateral must have collateralId 0')
+  checkExpiration(i.expiration, now, problems)
+  return done('elasticChainlink', {
+    ...base, collateralId, feedIntermediaryDenominations: i.feedIntermediaryDenominations.map((a) => getAddress(a)),
+    feedInvertFlags: i.feedInvertFlags, loanToValue: i.loanToValue, minCreditAmount: i.minCreditAmount, expiration: i.expiration,
+  }, problems)
+}
+
+/** Credit moves linearly from min to max (offer) or max to min (request) over the auction. It has no `expiration`. */
+export function buildDutchAuctionProposal(i: ProposalInput & {
+  collateralId?: bigint; collateralAmount: bigint; minCreditAmount: bigint; maxCreditAmount: bigint; auctionStart: number; auctionDuration: number
+}, o?: Options): DutchAuctionProposal {
+  const problems: string[] = []
+  const now = nowOf(o)
+  const base = common('dutchAuction', i, problems, now)
+  const collateralId = i.collateralId ?? 0n
+  checkAmount(i.collateralCategory, collateralId, i.collateralAmount, problems)
+  if (i.auctionDuration < 60) problems.push('auctionDuration must be at least 1 minute (InvalidAuctionDuration)')
+  if (i.auctionDuration % 60) problems.push('auctionDuration must be whole minutes (AuctionDurationNotInFullMinutes)')
+  if (i.maxCreditAmount <= i.minCreditAmount) problems.push('maxCreditAmount must be above minCreditAmount (InvalidCreditAmountRange)')
+  if (i.auctionStart + i.auctionDuration + 60 <= now) problems.push('the auction is already over')
+  return done('dutchAuction', {
+    ...base, collateralId, collateralAmount: i.collateralAmount, minCreditAmount: i.minCreditAmount, maxCreditAmount: i.maxCreditAmount,
+    auctionStart: i.auctionStart, auctionDuration: i.auctionDuration,
+  }, problems)
+}
+
+/* ------------------------------------------------------------------ */
+/*  Dutch auction pricing                                              */
+/* ------------------------------------------------------------------ */
+
+/** Credit amount of a Dutch auction at time `t`, identical to the contract's getCreditAmount (throws its errors). */
+export function dutchAuctionCreditAt(p: Pick<DutchAuctionProposal, 'minCreditAmount' | 'maxCreditAmount' | 'auctionStart' | 'auctionDuration' | 'isOffer'>, t: number): bigint {
+  if (p.auctionDuration < 60) throw new Error('InvalidAuctionDuration')
+  if (p.auctionDuration % 60) throw new Error('AuctionDurationNotInFullMinutes')
+  if (p.maxCreditAmount <= p.minCreditAmount) throw new Error('InvalidCreditAmountRange')
+  if (t < p.auctionStart) throw new Error('AuctionNotInProgress')
+  if (p.auctionStart + p.auctionDuration + 60 <= t) throw new Error('Expired')
+  const step = (p.maxCreditAmount - p.minCreditAmount) * BigInt(Math.floor((t - p.auctionStart) / 60)) / BigInt(p.auctionDuration / 60)
+  return p.isOffer ? p.minCreditAmount + step : p.maxCreditAmount - step
+}
+
+/** Acceptor values for a Dutch auction: the amount at `t` plus slippage covering `toleranceSeconds` of price movement. */
+export function dutchAuctionValues(p: Parameters<typeof dutchAuctionCreditAt>[0], t: number, toleranceSeconds = 120) {
+  const intendedCreditAmount = dutchAuctionCreditAt(p, t)
+  const later = Math.min(t + toleranceSeconds, p.auctionStart + p.auctionDuration + 59)
+  const laterAmount = dutchAuctionCreditAt(p, later)
+  const slippage = p.isOffer ? laterAmount - intendedCreditAmount : intendedCreditAmount - laterAmount
+  return { intendedCreditAmount, slippage }
+}
+
+/* ------------------------------------------------------------------ */
+/*  Accepting                                                          */
+/* ------------------------------------------------------------------ */
+
+export type AcceptInput = {
+  kind: ProposalKind
+  chainId: number
+  proposal: Record<string, any>
+  acceptor: Address
+  values?: Record<string, unknown> // acceptor values; none for 'simple'
+  signature?: Hex // off-chain proposals; omit for on-chain ones
+  inclusionProof?: Hex[] // multiproposal leaves only
+  sourceOfFunds?: Address // default: the lender (proposer of an offer, acceptor of a request)
+  refinancingLoanId?: bigint // refinance this loan
+  revokeNonce?: bigint // also revoke this nonce of the acceptor (current nonce space)
+}
+
+/** `args` for PWNSimpleLoan.createLOAN(proposalSpec, lenderSpec, callerSpec, extra). */
+export function createLoanArgs(a: AcceptInput) {
+  const lender = a.proposal.isOffer ? (a.proposal.proposer as Address) : a.acceptor
+  return [
+    {
+      proposalContract: proposalContract(a.kind, a.chainId),
+      proposalData: encodeProposalData(a.kind, a.proposal, a.values),
+      proposalInclusionProof: a.inclusionProof ?? [],
+      signature: a.signature ?? '0x',
+    },
+    { sourceOfFunds: a.sourceOfFunds ?? lender },
+    { refinancingLoanId: a.refinancingLoanId ?? 0n, revokeNonce: a.revokeNonce !== undefined, nonce: a.revokeNonce ?? 0n },
+    '0x',
+  ] as const
+}
+
+/** Calldata for createLOAN, to send to PWN.simpleLoan with any tool (cast send, a wallet, a Safe). */
+export const createLoanCalldata = (a: AcceptInput): Hex =>
+  encodeFunctionData({ abi: simpleLoanAbi, functionName: 'createLOAN', args: createLoanArgs(a) as any })
+
+/** Root of a sorted-pair merkle proof (OpenZeppelin MerkleProof.processProof). */
+export const processProof = (proof: Hex[], leaf: Hex): Hex => proof.reduce((h, sib) => hashPair(h, sib), leaf)
+
+/** Same rules as PWNSignatureChecker: EIP-1271 if the signer has code (7702 accounts too), else ECDSA with a 65- or 64-byte signature. */
+export async function isValidSignatureNow(pub: PublicClient, signer: Address, hash: Hex, signature: Hex): Promise<boolean> {
+  const code = await pub.getCode({ address: signer })
+  if (code && code !== '0x') {
+    try {
+      const r = await pub.readContract({ address: signer, abi: erc1271Abi, functionName: 'isValidSignature', args: [hash, signature] })
+      return r === '0x1626ba7e'
+    } catch {
+      return false
+    }
+  }
+  const len = size(signature)
+  if (len !== 65 && len !== 64) return false
+  const full = len === 64 ? serializeSignature(compactSignatureToSignature(parseCompactSignature(signature))) : signature
+  try {
+    return isAddressEqual(await recoverAddress({ hash, signature: full }), signer)
+  } catch {
+    return false
+  }
+}
+
+export type ProposalCheck = {
+  ok: boolean
+  problems: string[] // each one makes createLOAN revert or the deal unsafe; the contract error name comes first where there is one
+  warnings: string[] // worth showing the human; acceptance can still succeed
+  summary: {
+    proposalHash: Hex
+    lender: Address
+    borrower: Address
+    sourceOfFunds: Address
+    credit: { address: Address; amount: bigint }
+    collateral: { category: number; address: Address; id: bigint; amount: bigint }
+    feeBps: number
+    fee: bigint
+    borrowerReceives: bigint
+    aprPercent: string
+    fixedInterestAmount: bigint
+    loanSeconds: number
+    repaymentAtMaturity: bigint
+    blockTimestamp: number
+  }
+}
+
+const revertName = (e: unknown): string => {
+  const r = e instanceof BaseError ? e.walk((x) => x instanceof ContractFunctionRevertedError) : null
+  if (r instanceof ContractFunctionRevertedError) {
+    const name = r.data?.errorName ?? r.signature ?? r.reason ?? 'unknown revert'
+    return r.data?.args?.length ? `${name}(${r.data.args.map(String).join(', ')})` : name
+  }
+  return e instanceof BaseError ? e.shortMessage : String(e)
+}
+
+/**
+ * The pre-accept checklist as code. Reads the chain and reports, in the contract's own check order,
+ * every reason createLOAN would revert, then simulates createLOAN from the acceptor (set `simulate: false` to skip).
+ * `ok` means the simulation passed and no problem was found. Show `summary` to the human before sending.
+ */
+export async function checkProposal(pub: PublicClient, a: AcceptInput & { simulate?: boolean }): Promise<ProposalCheck> {
+  const problems: string[] = []
+  const warnings: string[] = []
+  const p = a.proposal
+  const now = Number((await pub.getBlock()).timestamp)
+  const lender = getAddress(p.isOffer ? p.proposer : a.acceptor)
+  const borrower = getAddress(p.isOffer ? a.acceptor : p.proposer)
+  const sourceOfFunds = getAddress(a.sourceOfFunds ?? lender)
+  const refinancing = a.refinancingLoanId ?? 0n
+  const read = (args: any): Promise<any> => pub.readContract(args)
+
+  const pc = proposalContract(a.kind, a.chainId)
+  if (!isAddressEqual(p.loanContract, PWN.simpleLoan)) problems.push(`CallerNotLoanContract: loanContract ${p.loanContract} is not PWNSimpleLoan`)
+  if (!(await read({ address: PWN.hub, abi: hubAbi, functionName: 'hasTag', args: [pc, keccak256(toBytes('PWN_LOAN_PROPOSAL'))] })))
+    problems.push(`${pc} is not tagged as a PWN loan proposal contract in PWNHub`)
+
+  // Hash: the local encoding must equal the contract's.
+  const hash = proposalHash(a.kind, a.chainId, p)
+  try {
+    const onchain = await read({ address: pc, abi: proposalAbi(a.kind), functionName: 'getProposalHash', args: [p] })
+    if (onchain !== hash) problems.push(`local proposal hash ${hash} differs from getProposalHash ${onchain}: the struct does not match the ${a.kind} type`)
+  } catch (e) {
+    problems.push(`getProposalHash failed: ${revertName(e)}`)
+  }
+
+  // Authorisation: made on-chain, or signed (directly or through a multiproposal root).
+  const proof = a.inclusionProof ?? []
+  if (proof.length === 0) {
+    const made = await read({ address: pc, abi: proposalAbi(a.kind), functionName: 'proposalsMade', args: [hash] })
+    if (!made) {
+      if (!a.signature || a.signature === '0x') problems.push('InvalidSignature: the proposal was not made on-chain and no signature was given')
+      else if (!(await isValidSignatureNow(pub, p.proposer, hash, a.signature))) problems.push(`InvalidSignature: the signature is not the proposer's over ${hash}`)
+    }
+  } else {
+    const digest = hashTypedData(multiproposalTypedData(processProof(proof, hash)))
+    if (!a.signature || !(await isValidSignatureNow(pub, p.proposer, digest, a.signature))) problems.push('InvalidSignature: the multiproposal signature does not cover this proposal with this proof')
+  }
+
+  if (isAddressEqual(p.proposer, a.acceptor)) problems.push('AcceptorIsProposer: you cannot accept your own proposal')
+  if (refinancing === 0n && p.refinancingLoanId !== 0n) problems.push(`InvalidRefinancingLoanId: the proposal only refinances loan ${p.refinancingLoanId}`)
+  if (refinancing !== 0n && p.refinancingLoanId !== refinancing && (p.refinancingLoanId !== 0n || !p.isOffer))
+    problems.push(`InvalidRefinancingLoanId: the proposal cannot refinance loan ${refinancing}`)
+
+  if (a.kind !== 'dutchAuction') {
+    if (now >= p.expiration) problems.push(`Expired: the proposal expired at ${new Date(p.expiration * 1000).toISOString()}`)
+    else if (p.expiration - now < 300) warnings.push(`the proposal expires in ${p.expiration - now}s`)
+  }
+  if (!(await read({ address: PWN.revokedNonce, abi: revokedNonceAbi, functionName: 'isNonceUsable', args: [p.proposer, p.nonceSpace, p.nonce] })))
+    problems.push('NonceNotUsable: the proposer revoked this proposal, it was already used, or its nonce space is outdated')
+  if (!isAddressEqual(p.allowedAcceptor, zeroAddress) && !isAddressEqual(p.allowedAcceptor, a.acceptor))
+    problems.push(`CallerNotAllowedAcceptor: only ${p.allowedAcceptor} may accept`)
+
+  // Amounts for this type.
+  const v = (a.values ?? {}) as Record<string, any>
+  let creditAmount = 0n
+  let collateralAmount = 0n
+  let collateralId = 0n
+  try {
+    switch (a.kind) {
+      case 'simple':
+        ;[creditAmount, collateralAmount, collateralId] = [p.creditAmount, p.collateralAmount, p.collateralId]
+        break
+      case 'list':
+        ;[creditAmount, collateralAmount, collateralId] = [p.creditAmount, p.collateralAmount, BigInt(v.collateralId ?? 0n)]
+        if (p.collateralIdsWhitelistMerkleRoot !== zeroHash && processProof(v.merkleInclusionProof ?? [], collateralIdLeaf(collateralId)) !== p.collateralIdsWhitelistMerkleRoot)
+          problems.push(`CollateralIdNotWhitelisted: id ${collateralId} with this proof is not in the whitelist`)
+        break
+      case 'elastic':
+      case 'elasticChainlink':
+        creditAmount = BigInt(v.creditAmount ?? 0n)
+        collateralId = p.collateralId
+        if (p.minCreditAmount === 0n) problems.push('MinCreditAmountNotSet: the proposal has minCreditAmount 0 and can never be accepted')
+        else if (creditAmount < p.minCreditAmount) problems.push(`InsufficientCreditAmount: values.creditAmount ${creditAmount} is below minCreditAmount ${p.minCreditAmount}`)
+        if (a.kind === 'elastic') collateralAmount = elasticCollateralAmount(creditAmount, p.creditPerCollateralUnit)
+        else
+          collateralAmount = await read({
+            address: pc, abi: [...elasticChainlinkAbi, ...pwnErrorsAbi], functionName: 'getCollateralAmount',
+            args: [p.creditAddress, creditAmount, p.collateralAddress, p.feedIntermediaryDenominations, p.feedInvertFlags, p.loanToValue],
+          })
+        break
+      case 'dutchAuction': {
+        ;[collateralAmount, collateralId] = [p.collateralAmount, p.collateralId]
+        creditAmount = dutchAuctionCreditAt(p as any, now)
+        const intended = BigInt(v.intendedCreditAmount ?? 0n)
+        const slip = BigInt(v.slippage ?? 0n)
+        const inWindow = p.isOffer ? creditAmount >= intended && creditAmount <= intended + slip : creditAmount <= intended && creditAmount >= intended - slip
+        if (!inWindow) problems.push(`InvalidCreditAmount: the auction is at ${creditAmount}, outside intended ${intended} ± slippage ${slip}`)
+        warnings.push('the Dutch auction amount changes every minute; the amounts below are for the latest block')
+        break
+      }
+    }
+  } catch (e) {
+    problems.push(`${a.kind} amounts: ${e instanceof BaseError ? revertName(e) : (e as Error).message}`)
+  }
+
+  if (p.availableCreditLimit > 0n) {
+    const used: bigint = await read({ address: PWN.utilizedCredit, abi: utilizedCreditAbi, functionName: 'utilizedCredit', args: [p.proposer, p.utilizedCreditId] })
+    if (used + creditAmount > p.availableCreditLimit) problems.push(`AvailableCreditLimitExceeded: ${used} of ${p.availableCreditLimit} already used, ${creditAmount} more does not fit`)
+  }
+  if (p.checkCollateralStateFingerprint) warnings.push('the proposal requires a collateral state fingerprint; only the simulation checks it')
+
+  if (p.isOffer && !isAddressEqual(a.acceptor, lender)) {
+    if (p.proposerSpecHash === zeroHash) problems.push('InvalidLenderSpecHash: the offer has proposerSpecHash 0, so no borrower can accept it')
+    else if (p.proposerSpecHash !== lenderSpecHash(sourceOfFunds)) problems.push(`InvalidLenderSpecHash: proposerSpecHash does not match sourceOfFunds ${sourceOfFunds}; pass the lender's pool as sourceOfFunds`)
+  }
+
+  const seconds = loanSeconds(p.durationOrDate, now)
+  if (seconds < 0) problems.push('DefaultDateInPast: the fixed loan end date has passed')
+  else if (seconds < MIN_LOAN_DURATION) problems.push(`InvalidDuration: the loan would last ${seconds}s, under the 10-minute minimum`)
+  if (p.accruingInterestAPR > MAX_ACCRUING_INTEREST_APR) problems.push('InterestAPROutOfBounds')
+
+  // Funds and approvals (all approvals go to PWNSimpleLoan).
+  if (!isAddressEqual(sourceOfFunds, lender)) warnings.push(`credit comes from pool ${sourceOfFunds}; its balance and the adapter permission are only checked by the simulation`)
+  else if (refinancing !== 0n) warnings.push('refinancing: the lender may need less than the full credit amount; see protocol.md#refinancing')
+  else {
+    const [bal, allowance] = await Promise.all([
+      read({ address: p.creditAddress, abi: erc20Abi, functionName: 'balanceOf', args: [lender] }),
+      read({ address: p.creditAddress, abi: erc20Abi, functionName: 'allowance', args: [lender, PWN.simpleLoan] }),
+    ])
+    if (bal < creditAmount) problems.push(`lender ${lender} holds ${bal} of credit, needs ${creditAmount}`)
+    if (allowance < creditAmount) problems.push(`lender ${lender} approved ${allowance} of credit to PWNSimpleLoan, needs ${creditAmount}`)
+  }
+  if (refinancing === 0n) {
+    const c = p.collateralAddress as Address
+    if (p.collateralCategory === Category.ERC20) {
+      const [bal, allowance] = await Promise.all([
+        read({ address: c, abi: erc20Abi, functionName: 'balanceOf', args: [borrower] }),
+        read({ address: c, abi: erc20Abi, functionName: 'allowance', args: [borrower, PWN.simpleLoan] }),
+      ])
+      if (bal < collateralAmount) problems.push(`borrower ${borrower} holds ${bal} of collateral, needs ${collateralAmount}`)
+      if (allowance < collateralAmount) problems.push(`borrower ${borrower} approved ${allowance} of collateral to PWNSimpleLoan, needs ${collateralAmount}`)
+    } else if (p.collateralCategory === Category.ERC1155) {
+      const [bal, all] = await Promise.all([
+        read({ address: c, abi: erc1155Abi, functionName: 'balanceOf', args: [borrower, collateralId] }),
+        read({ address: c, abi: erc1155Abi, functionName: 'isApprovedForAll', args: [borrower, PWN.simpleLoan] }),
+      ])
+      if (bal < collateralAmount) problems.push(`borrower ${borrower} holds ${bal} of collateral id ${collateralId}, needs ${collateralAmount}`)
+      if (!all) problems.push('borrower has not called setApprovalForAll(PWNSimpleLoan, true) on the collateral')
+    } else {
+      try {
+        const [owner, approved, all] = await Promise.all([
+          read({ address: c, abi: erc721Abi, functionName: 'ownerOf', args: [collateralId] }),
+          read({ address: c, abi: erc721Abi, functionName: 'getApproved', args: [collateralId] }),
+          read({ address: c, abi: erc721Abi, functionName: 'isApprovedForAll', args: [borrower, PWN.simpleLoan] }),
+        ])
+        if (!isAddressEqual(owner, borrower)) problems.push(`collateral id ${collateralId} is owned by ${owner}, not the borrower`)
+        if (!isAddressEqual(approved, PWN.simpleLoan) && !all) problems.push(`borrower has not approved collateral id ${collateralId} to PWNSimpleLoan`)
+      } catch {
+        warnings.push('could not read ERC-721 ownership; only the simulation checks it')
+      }
+    }
+  }
+
+  const feeBps = Number(await read({ address: PWN.config, abi: configAbi, functionName: 'fee' }))
+  const fee = feeAmount(creditAmount, feeBps)
+
+  if (a.simulate !== false) {
+    try {
+      await pub.simulateContract({ account: a.acceptor, address: PWN.simpleLoan, abi: simpleLoanAbi, functionName: 'createLOAN', args: createLoanArgs(a) as any })
+    } catch (e) {
+      problems.push(`simulation of createLOAN reverted: ${revertName(e)}`)
+    }
+  }
+
+  return {
+    ok: problems.length === 0,
+    problems,
+    warnings,
+    summary: {
+      proposalHash: hash, lender, borrower, sourceOfFunds,
+      credit: { address: getAddress(p.creditAddress), amount: creditAmount },
+      collateral: { category: p.collateralCategory, address: getAddress(p.collateralAddress), id: collateralId, amount: collateralAmount },
+      feeBps, fee, borrowerReceives: creditAmount - fee,
+      aprPercent: aprToPercent(p.accruingInterestAPR), fixedInterestAmount: p.fixedInterestAmount,
+      loanSeconds: seconds, repaymentAtMaturity: repaymentAmount(creditAmount, p.fixedInterestAmount, p.accruingInterestAPR, Math.max(seconds, 0)),
+      blockTimestamp: now,
+    },
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/*  JSON (bigints as decimal strings)                                  */
+/* ------------------------------------------------------------------ */
+
+/** JSON.stringify replacer that writes bigints as decimal strings. */
+export const bigintReplacer = (_k: string, v: unknown) => (typeof v === 'bigint' ? v.toString() : v)
+
+/** Parse a proposal from JSON (numbers or decimal strings) into the types the helpers expect, using the Solidity field types. */
+export function proposalFromJson(kind: ProposalKind, json: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const { name, type } of fields(STRUCT[kind])) {
+    const v = json[name]
+    if (v === undefined) throw new Error(`${kind} proposal JSON is missing ${name}`)
+    if (type === 'uint256') out[name] = BigInt(v as string)
+    else if (type.startsWith('uint')) out[name] = Number(v)
+    else if (type === 'bool') out[name] = v === true || v === 'true'
+    else if (type === 'bool[]') out[name] = (v as unknown[]).map((x) => x === true || x === 'true')
+    else if (type === 'address') out[name] = getAddress(v as string)
+    else if (type === 'address[]') out[name] = (v as string[]).map((x) => getAddress(x))
+    else out[name] = v
+  }
+  return out
+}
+
+/** Typed data in the JSON shape `eth_signTypedData_v4` and `cast wallet sign --data` accept (with EIP712Domain, bigints as strings). */
+export function proposalTypedDataJson(kind: ProposalKind, chainId: number, proposal: Record<string, unknown>) {
+  const td = proposalTypedData(kind, chainId, proposal)
+  return JSON.parse(JSON.stringify({
+    types: {
+      EIP712Domain: [{ name: 'name', type: 'string' }, { name: 'version', type: 'string' }, { name: 'chainId', type: 'uint256' }, { name: 'verifyingContract', type: 'address' }],
+      ...td.types,
+    },
+    primaryType: td.primaryType, domain: td.domain, message: td.message,
+  }, bigintReplacer))
+}
+
+const erc20Abi = parseAbi([
+  'function decimals() view returns (uint8)',
+  'function balanceOf(address) view returns (uint256)',
+  'function allowance(address owner, address spender) view returns (uint256)',
+])
+const erc721Abi = parseAbi([
+  'function ownerOf(uint256 id) view returns (address)',
+  'function getApproved(uint256 id) view returns (address)',
+  'function isApprovedForAll(address owner, address operator) view returns (bool)',
+])
+const erc1155Abi = parseAbi([
+  'function balanceOf(address owner, uint256 id) view returns (uint256)',
+  'function isApprovedForAll(address owner, address operator) view returns (bool)',
+])
+const erc1271Abi = parseAbi(['function isValidSignature(bytes32 hash, bytes signature) view returns (bytes4)'])
+const hubAbi = parseAbi(['function hasTag(address addr, bytes32 tag) view returns (bool)'])
+export const elasticChainlinkAbi = parseAbi([
+  'function getCollateralAmount(address creditAsset, uint256 creditAmount, address collateralAsset, address[] feedIntermediaryDenominations, bool[] feedInvertFlags, uint256 loanToValue) view returns (uint256)',
+])

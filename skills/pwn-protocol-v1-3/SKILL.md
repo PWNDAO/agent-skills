@@ -65,6 +65,14 @@ The public docs (dev-docs.pwn.xyz) mix in v1.2 material (permits) and v1.4 mater
 | `expiration` (uint40) | unix seconds | The proposal is acceptable while `block.timestamp < expiration` |
 | `collateralCategory` | 0 ERC20, 1 ERC721, 2 ERC1155, 3 CryptoKitties | ERC20 must have `id = 0`; ERC721 must have `amount = 0` |
 
+Don't convert units by hand. `scripts/pwn-v1.3.ts` has helpers that throw instead of rounding:
+- `aprFromPercent(12.5)` → `1250`;
+- `ltvFromPercent(70)` → `7000n`;
+- `parseAmount('1500', await tokenDecimals(pub, USDC))`;
+- `creditPerCollateralUnit('1500', 6, 18)`;
+- `loanDuration(parseDuration('30d'))` or `loanEndsAt(date)`;
+- `repaymentAmount(...)` and `feeAmount(...)` to show the human what is owed.
+
 ## Safety rules
 
 1. **Every transaction moves real funds.** Before you sign or send on a live chain, show the human the terms in human units: assets, amounts, APR, LTV, duration and expiration, and who is lender and who is borrower. Get confirmation unless the human explicitly authorized that exact action.
@@ -106,35 +114,39 @@ Field-by-field structs, acceptor values and the maths are in [references/proposa
 
 4. Approve the asset you will give: lenders approve the credit, borrowers the collateral. Approve it to **`PWNSimpleLoan`**, and keep balance and allowance in place until the proposal is used up or revoked.
 
+Build the struct with a builder: `buildSimpleProposal`, `buildListProposal`, `buildElasticProposal`, `buildElasticChainlinkProposal` or `buildDutchAuctionProposal`.
+- A builder throws on anything the contracts would reject: a duration under 10 minutes, `minCreditAmount` 0, a bad Chainlink path, a malformed auction, and so on.
+- It sets `proposerSpecHash` for offers, a random nonce, `loanContract`, and a private `utilizedCreditId` for multi-use proposals.
+
 ```ts
-import { PWN, Category, proposalTypedData, proposalAbi, revokedNonceAbi, lenderSpecHash, baseDefaults } from './scripts/pwn-v1.3.ts'
-const offer = {
-  ...baseDefaults(lender, await pub.readContract({ address: PWN.revokedNonce, abi: revokedNonceAbi, functionName: 'currentNonceSpace', args: [lender] })),
-  // baseDefaults: random nonce, loanContract, single-use, no fixed interest, anyone may accept
-  collateralCategory: Category.ERC20, collateralAddress: WETH, collateralId: 0n, collateralAmount: 10n ** 18n,
-  creditAddress: USDC, creditAmount: 1_500_000_000n, accruingInterestAPR: 1000, durationOrDate: 30 * 86400,
-  expiration: nowSec + 7 * 86400, proposerSpecHash: lenderSpecHash(lender), isOffer: true,
-}
+import { PWN, Category, buildSimpleProposal, proposalTypedData, proposalAbi, revokedNonceAbi, parseAmount, tokenDecimals,
+         aprFromPercent, loanDuration, parseDuration } from './scripts/pwn-v1.3.ts'
+const offer = buildSimpleProposal({
+  proposer: lender, isOffer: true,
+  nonceSpace: await pub.readContract({ address: PWN.revokedNonce, abi: revokedNonceAbi, functionName: 'currentNonceSpace', args: [lender] }),
+  collateralCategory: Category.ERC20, collateralAddress: WETH, collateralAmount: parseAmount('1', 18),
+  creditAddress: USDC, creditAmount: parseAmount('1500', await tokenDecimals(pub, USDC)),
+  accruingInterestAPR: aprFromPercent(10), durationOrDate: loanDuration(parseDuration('30d')), expiration: nowSec + 7 * 86400,
+}, { now: nowSec })   // pass the block time on forks
 const signature = await wallet.signTypedData(proposalTypedData('simple', chainId, offer))   // off-chain
 // or: await wallet.writeContract({ address: PWN.simpleProposal, abi: proposalAbi('simple'), functionName: 'makeProposal', args: [offer as any] })
 ```
 
+Without TypeScript, `node scripts/pwn-cli.ts build simple --proposer 0x… --offer --collateral erc20:<WETH> --collateral-amount 1 --credit <USDC> --credit-amount 1500 --apr 10 --duration 30d --rpc $RPC` prints the proposal and its typed data. Sign the typed data with `cast wallet sign --data` or any wallet.
+
 ## Workflow B: accept a proposal
 
 1. Get the full proposal struct, plus the signature if it is off-chain or the inclusion proof if it is a multiproposal.
-2. **Validate:**
-   - The recomputed hash matches `getProposalHash`.
-   - `block.timestamp < expiration`.
-   - `isNonceUsable(proposer, nonceSpace, nonce)`.
-   - Remaining credit: `availableCreditLimit - utilizedCredit(proposer, utilizedCreditId)`.
-   - The proposer's balance and allowance on `PWNSimpleLoan`.
-   - Not expired by `durationOrDate`.
-   - The assets are what you expect.
-   - `allowedAcceptor` is `0x0` or you.
+2. **Validate with `checkProposal(pub, { kind, chainId, proposal, acceptor, values, signature })`.**
+   - It checks, in the contract's order: the contracts, the hash against `getProposalHash`, the signature (ECDSA, EIP-2098 or EIP-1271), refinancing, expiration, the nonce, `allowedAcceptor`, the acceptor values, the credit limit, the lender spec hash, the duration, and both sides' balances and approvals.
+   - It then simulates `createLOAN` from the acceptor.
+   - `ok` is true only if nothing failed. Each problem starts with the contract error it would cause.
+   - Show `summary` to the human. It has the lender and borrower, the amounts, the fee, what the borrower receives, the APR, the loan length and the repayment at maturity.
+   - The CLI runs the same check: `node scripts/pwn-cli.ts check proposal.json --acceptor 0x… --signature 0x… --rpc $RPC`. It exits with 1 on any problem and prints `createLoan.{to,data}` to send.
 3. Approve your side to `PWNSimpleLoan`:
    - borrower: the collateral, for Elastic Chainlink with headroom because the price is read at execution;
    - lender: the credit.
-4. Call `createLOAN(proposalSpec, lenderSpec, callerSpec, extra)`:
+4. Call `createLOAN(...createLoanArgs({ kind, chainId, proposal, acceptor, values, signature }))`. The arguments are:
    - `proposalSpec = { proposalContract, proposalData: encodeProposalData(kind, proposal, values), proposalInclusionProof: [] | proof, signature: '0x' | sig }`
    - `lenderSpec = { sourceOfFunds: lender }`. For an offer it must hash to the offer's `proposerSpecHash`.
    - `callerSpec = { refinancingLoanId: 0, revokeNonce: false, nonce: 0 }`. Set `revokeNonce: true, nonce: n` to atomically cancel one of *your own* competing proposals.
@@ -187,11 +199,21 @@ Full recipes, including Elastic Chainlink quoting, List merkle proofs, Dutch auc
 
 - [scripts/pwn-v1.3.ts](scripts/pwn-v1.3.ts): a self-contained viem helper. It needs only `viem@2` and provides:
   - addresses, EIP-712 domains and types for all 5 proposal types, the extension and the multiproposal;
-  - `proposalHash`, `encodeProposalData`, `lenderSpecHash`;
-  - merkle helpers;
+  - unit helpers (`aprFromPercent`, `ltvFromPercent`, `parseAmount`, `tokenDecimals`, `creditPerCollateralUnit`, `parseDuration`, `loanDuration`, `loanEndsAt`, `repaymentAmount`, `feeAmount`);
+  - validated builders for every proposal type (`buildSimpleProposal` and so on);
+  - `checkProposal` (the pre-accept checklist plus a simulation), `createLoanArgs` and `createLoanCalldata`;
+  - `dutchAuctionCreditAt` and `dutchAuctionValues`;
+  - `proposalHash`, `encodeProposalData`, `lenderSpecHash`, `isValidSignatureNow`;
+  - merkle helpers, JSON helpers (`proposalFromJson`, `proposalTypedDataJson`);
   - ABIs with every v1.3 custom error, so viem decodes reverts by name.
-- [scripts/rehearsal.ts](scripts/rehearsal.ts): an end-to-end run on an anvil mainnet fork of every proposal type, repay, claim, extend, default, refinancing (by a new lender and by the current LOAN holder) and the common reverts. It asserts balances and that the local hashes match the on-chain `getProposalHash`. Use it as worked examples.
-- [scripts/cast-flow.sh](scripts/cast-flow.sh): the same flow with Foundry only (`cast wallet sign --data`, `cast send createLOAN`).
+- [scripts/pwn-cli.ts](scripts/pwn-cli.ts): a command line over the helper for agents that don't write TypeScript.
+  - `build` creates and validates a proposal and prints it with its typed data.
+  - `check` runs `checkProposal` and prints `createLOAN` calldata.
+  - `decode-error` names a PWN revert.
+  - It never holds keys: sign with any wallet or `cast`, and send with any tool.
+- [scripts/rehearsal.ts](scripts/rehearsal.ts): an end-to-end run on an anvil mainnet fork of every proposal type, repay, claim, extend, default, refinancing (by a new lender and by the current LOAN holder), the common reverts, the unit helpers, the builders and `checkProposal`. It asserts balances and that the local hashes match the on-chain `getProposalHash`. Use it as worked examples.
+- [scripts/cast-flow.sh](scripts/cast-flow.sh): a Simple offer with Foundry only (`cast wallet sign --data`, `cast send createLOAN`).
+- [scripts/cli-flow.sh](scripts/cli-flow.sh): the CLI with Foundry: `build`, sign with `cast`, `check`, `cast send` the printed calldata.
 - [assets/deployments.json](assets/deployments.json): addresses per chain id.
 - [assets/abi/](assets/abi/): full ABIs of the v1.3 contracts.
   - Use them with clients other than the viem helper (web3.py, ethers, other languages), or to decode arbitrary calldata and events. In TypeScript, use `scripts/pwn-v1.3.ts`.

@@ -4,11 +4,15 @@
   "type": "module",
   "description": "Maintainer tooling for the PWN agent skills: fork rehearsals and type checks. Not needed to use the skills.",
   "license": "MIT",
-  "engines": { "node": ">=22.18" },
+  "engines": {
+    "node": ">=22.18"
+  },
   "scripts": {
     "rehearsal": "node skills/pwn-protocol-v1-3/scripts/rehearsal.ts",
     "cast-flow": "skills/pwn-protocol-v1-3/scripts/cast-flow.sh",
-    "typecheck": "tsc --strict --noEmit --target es2022 --module nodenext --moduleResolution nodenext --allowImportingTsExtensions --skipLibCheck skills/pwn-protocol-v1-3/scripts/pwn-v1.3.ts skills/pwn-protocol-v1-3/scripts/rehearsal.ts"
+    "typecheck": "tsc --strict --noEmit --target es2022 --module nodenext --moduleResolution nodenext --allowImportingTsExtensions --skipLibCheck skills/pwn-protocol-v1-3/scripts/pwn-v1.3.ts skills/pwn-protocol-v1-3/scripts/rehearsal.ts skills/pwn-protocol-v1-3/scripts/pwn-cli.ts",
+    "cli-flow": "skills/pwn-protocol-v1-3/scripts/cli-flow.sh",
+    "pwn": "node skills/pwn-protocol-v1-3/scripts/pwn-cli.ts"
   },
   "devDependencies": {
     "@types/node": "^22",

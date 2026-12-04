@@ -38,8 +38,9 @@ Copy `skills/pwn-protocol-v1-3/` into your agent's skills folder, for example `~
 |---|---|
 | `SKILL.md` | Contracts and addresses, units, safety rules, how to choose a proposal type, the publish, accept and manage workflows |
 | `references/` | Protocol rules and maths, every proposal type, signing, accept and manage recipes, Chainlink pricing, all 62 custom errors, SDK and API notes |
-| `scripts/pwn-v1.3.ts` | A viem helper with no other dependencies: typed data, hashing, `proposalData` encoding, merkle helpers, ABIs with every custom error |
-| `scripts/rehearsal.ts`, `scripts/cast-flow.sh` | End-to-end runs on an anvil mainnet fork, in viem and with Foundry only. They are also worked examples. |
+| `scripts/pwn-v1.3.ts` | A viem helper with no other dependencies: unit conversion, validated proposal builders, `checkProposal` (pre-accept checks plus a simulation), typed data, hashing, `proposalData` and `createLOAN` encoding, merkle helpers, ABIs with every custom error |
+| `scripts/pwn-cli.ts` | A command line over the helper for agents that don't write TypeScript: `build`, `check`, `decode-error`. It holds no keys. |
+| `scripts/rehearsal.ts`, `scripts/cast-flow.sh`, `scripts/cli-flow.sh` | End-to-end runs on an anvil mainnet fork: in viem, with Foundry only, and with the CLI plus Foundry. They are also worked examples. |
 | `assets/` | `deployments.json` and the compiled v1.3 ABIs |
 
 ## Keeping it correct
@@ -54,6 +55,7 @@ npm run typecheck
 anvil --fork-url <ethereum RPC>   # in another terminal; needs Foundry
 RPC=http://127.0.0.1:8545 npm run rehearsal
 RPC=http://127.0.0.1:8545 npm run cast-flow   # also needs jq and openssl
+RPC=http://127.0.0.1:8545 npm run cli-flow    # also needs jq
 ```
 
 Restart anvil between runs: the rehearsal moves the fork's clock, so Chainlink prices go stale.
