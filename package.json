@@ -16,7 +16,7 @@
     "cast-flow:v1.5": "skills/pwn-protocol-v1-5/scripts/cast-flow.sh",
     "cli-flow:v1.5": "skills/pwn-protocol-v1-5/scripts/cli-flow.sh",
     "pwn:v1.5": "node skills/pwn-protocol-v1-5/scripts/pwn-cli.ts",
-    "typecheck": "tsc --strict --noEmit --target es2022 --module nodenext --moduleResolution nodenext --allowImportingTsExtensions --skipLibCheck skills/pwn-protocol-v1-3/scripts/pwn-v1.3.ts skills/pwn-protocol-v1-3/scripts/rehearsal.ts skills/pwn-protocol-v1-3/scripts/pwn-cli.ts skills/pwn-protocol-v1-5/scripts/pwn-v1.5.ts skills/pwn-protocol-v1-5/scripts/rehearsal.ts skills/pwn-protocol-v1-5/scripts/pwn-cli.ts evals/run.ts evals/tasks.ts evals/tasks-v1-5.ts tools/check-addresses.ts",
+    "typecheck": "tsc --strict --noEmit --target es2022 --module nodenext --moduleResolution nodenext --allowImportingTsExtensions --skipLibCheck skills/pwn-protocol-v1-3/scripts/pwn-v1.3.ts skills/pwn-protocol-v1-3/scripts/rehearsal.ts skills/pwn-protocol-v1-3/scripts/pwn-cli.ts skills/pwn-protocol-v1-5/scripts/pwn-v1.5.ts skills/pwn-protocol-v1-5/scripts/rehearsal.ts skills/pwn-protocol-v1-5/scripts/pwn-cli.ts evals/run.ts evals/shared.ts evals/tasks.ts evals/tasks-v1-5.ts tools/check-addresses.ts",
     "evals": "node evals/run.ts",
     "check-addresses": "node tools/check-addresses.ts"
   },

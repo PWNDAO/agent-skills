@@ -8,7 +8,7 @@ import { createPublicClient, decodeErrorResult, getAddress, http, isAddress, isH
 import {
   PWN, DENOMINATION, LoanStatus, aprFromPercent, approveTx, bigintReplacer, buildInstallmentsProposal, checkProposal, claimRepaymentTx,
   createTx, describeLoan, describeProposal, findProposals, getLoan, installmentsProduct, liquidateTx, ltvFromPercent, makeProposalAcceptableTx,
-  makeProposalUnacceptableTx, minimumRepayment, getVault, describeVault, findVaultOffer, vaultDepositTx, vaultWithdrawTx, vaultRedeemTx, multiproposal, parseAmount, parseDuration, proposalFromJson, proposalHash, pwnErrorsAbi,
+  makeProposalUnacceptableTx, minimumRepayment, REPAY_LANDING_WINDOW, debtAt, getVault, describeVault, findVaultOffer, vaultDepositTx, vaultWithdrawTx, vaultRedeemTx, multiproposal, parseAmount, parseDuration, proposalFromJson, proposalHash, pwnErrorsAbi,
   repayTx, revokeNonceTx, revokedNonceAbi, tokenDecimals, type BorrowerSpec, type LenderSpec,
 } from './pwn-v1.5.ts'
 
@@ -32,7 +32,7 @@ const HELP = `PWN v1.5 CLI (Installments product; no keys; prints JSON)
       Exit 2 (any command): invalid input or an RPC error; the reason is on stderr and nothing was checked.
   node <skill dir>/scripts/pwn-cli.ts loan <loanId> [--safe-for 7d]
       Status, debt, debt limit, the last second before default, and the transactions that apply: repayMinimum (keeps it out
-      of default for --safe-for), repayFull, claim, liquidate. Show "description" to the human.
+      of default for --safe-for if it lands within landWithin seconds; absent when only a full repayment is safe), repayFull, claim, liquidate. Show "description" to the human.
   node <skill dir>/scripts/pwn-cli.ts vault <vault address> [--holder <address>] [--offer [--from-block <n>]]
                                        [--deposit <amount> | --withdraw <amount> | --redeem <shares|all>]
       A PWNCrowdsourceLenderVault: stage, assets, the holder's position, and the deposit/withdraw/redeem transaction asked for.
@@ -193,9 +193,10 @@ async function loan(idArg: string) {
     if (info.installments) {
       const now = info.blockTimestamp
       const horizon = Math.min(now + safeFor, info.installments.defaultTimestamp)
-      // 10 minutes of margin for the time the transaction takes to land
-      const x = minimumRepayment(info.installments, now + 600, horizon)
-      if (x > 0n && horizon < info.installments.defaultTimestamp) txs.repayMinimum = { amount: x, ...repayTx(id, x), approve: approveTx(info.credit, x) }
+      // safe wherever the transaction lands in the next REPAY_LANDING_WINDOW seconds
+      const x = minimumRepayment(info.installments, now, horizon, REPAY_LANDING_WINDOW)
+      // at or above the debt only repayFull is safe: a larger amount reverts InvalidRepaymentAmount
+      if (x > 0n && x < debtAt(info.installments, now) && horizon < info.installments.defaultTimestamp) txs.repayMinimum = { amount: x, landWithin: REPAY_LANDING_WINDOW, ...repayTx(id, x), approve: approveTx(info.credit, x) }
     }
   }
   if (info.isV1_5 && info.unclaimedRepayment > 0n) txs.claim = claimRepaymentTx(id)

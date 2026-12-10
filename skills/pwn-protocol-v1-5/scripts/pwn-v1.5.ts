@@ -387,12 +387,31 @@ export function safeUntil(s: InstallmentsLoanState, from: number): number {
   return lo
 }
 
+/** Seconds a repayment transaction may take to land, as `minimumRepayment`'s `landWithin` in the CLI and `describeLoan`. */
+export const REPAY_LANDING_WINDOW = 600
+
 /**
- * Smallest repayment made at `now` that keeps the loan out of default until `until` (inclusive) without further repayments.
- * Repayments pay accrued interest first, then principal. Returns the full debt when `until` is at or after the default date.
- * Add a margin: the transaction lands a little after `now`.
+ * Smallest repayment that keeps the loan out of default until `until` (inclusive) without further repayments, wherever
+ * the transaction lands in [now, now + landWithin] (seconds; the CLI uses 600). Repayments pay accrued interest first,
+ * then principal. Returns 0 when no repayment is needed, and the full debt when `until` is at or after the default date.
+ * Pass the margin as `landWithin`, never as a later `now`: a repayment that lands earlier than planned can meet one more
+ * interest step before `until`, so the amount for a single landing time can leave the loan to default early.
+ * A result at or above `debtAt(s, now)` means only a full repayment is safe: send `repay(id, 0)`, because an amount above
+ * the debt reverts `InvalidRepaymentAmount`.
  */
-export function minimumRepayment(s: InstallmentsLoanState, now: number, until: number): bigint {
+export function minimumRepayment(s: InstallmentsLoanState, now: number, until: number, landWithin = 0): bigint {
+  const last = Math.max(now, Math.min(now + Math.max(Math.floor(landWithin), 0), until))
+  // The amount for one landing time is a step function of it, not monotone: check every second of the window.
+  let most = 0n
+  for (let t = now; t <= last; t++) {
+    const x = repaymentLandingAt(s, t, until)
+    if (x > most) most = x
+  }
+  return most
+}
+
+/** `minimumRepayment` for a repayment that lands exactly at `now`. */
+function repaymentLandingAt(s: InstallmentsLoanState, now: number, until: number): bigint {
   if (!isDefaultedAt(s, until)) return 0n // safe without repaying
   const interest = debtAt(s, now) - s.principal // past + accrued, all paid before principal
   const debt = s.principal + interest
@@ -1319,12 +1338,12 @@ export async function describeLoan(pub: PublicClient, info: LoanInfo, o: { safeF
     lines.push(`Debt limit now: ${C(s.debtLimitNow)}, falling to 0 at ${fmtTime(s.defaultTimestamp)}.`)
     lines.push(`Without a repayment it defaults after ${fmtTime(s.safeUntil)} (in ${formatSeconds(Math.max(s.safeUntil - now, 0))}).`)
     const horizon = Math.min(now + (o.safeFor ?? 7 * 86400), s.defaultTimestamp)
-    const x = minimumRepayment(s, now, horizon)
-    lines.push(horizon >= s.defaultTimestamp
-      ? `To settle it: repay the full debt, ${C(info.debt)} now (use repay(id, 0) and approve a little more, interest grows).`
+    const x = minimumRepayment(s, now, horizon, REPAY_LANDING_WINDOW)
+    lines.push(horizon >= s.defaultTimestamp || x >= debtAt(s, now)
+      ? `To stay safe until ${fmtTime(horizon)}: repay the full debt, ${C(info.debt)} now (use repay(id, 0) and approve a little more, interest grows).`
       : x === 0n
         ? `Nothing needs to be repaid to stay safe until ${fmtTime(horizon)}.`
-        : `To stay safe until ${fmtTime(horizon)}: repay at least ${C(x)} now; add a margin for the time the transaction takes.`)
+        : `To stay safe until ${fmtTime(horizon)}: repay at least ${C(x)}, in a transaction that lands within ${formatSeconds(REPAY_LANDING_WINDOW)}.`)
   }
   if (info.status === LoanStatus.DEFAULTED) lines.push('DEFAULTED: the LOAN holder can liquidate now and take all the collateral. The borrower can no longer repay.')
   if (info.status === LoanStatus.REPAID) lines.push('Fully repaid: the LOAN holder should call claimRepayment.')

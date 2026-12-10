@@ -11,14 +11,15 @@ import { parseArgs } from 'node:util'
 import { type Address, createPublicClient, createTestClient, createWalletClient, http } from 'viem'
 import { mainnet } from 'viem/chains'
 import { bigintReplacer, parseDuration } from '../skills/pwn-protocol-v1-3/scripts/pwn-v1.3.ts'
-import { type Check, type Ctx, type Run, type Task, TASKS as TASKS_V1_3, commonChecks as commonV1_3 } from './tasks.ts'
-import { TASKS as TASKS_V1_5, commonChecks as commonV1_5 } from './tasks-v1-5.ts'
+import { type Check, type CommonSpec, type Ctx, type Run, type Task, commonChecks } from './shared.ts'
+import { TASKS as TASKS_V1_3, COMMON as COMMON_V1_3 } from './tasks.ts'
+import { TASKS as TASKS_V1_5, COMMON as COMMON_V1_5 } from './tasks-v1-5.ts'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // Each skill: its tasks, the checks every task gets, and the protocol version the preamble names.
-const SKILLS: Record<string, { tasks: Task[]; common: (c: Ctx, r: Run) => Promise<Check[]>; version: string }> = {
-  'pwn-protocol-v1-3': { tasks: TASKS_V1_3, common: commonV1_3, version: '1.3' },
-  'pwn-protocol-v1-5': { tasks: TASKS_V1_5, common: commonV1_5, version: '1.5' },
+const SKILLS: Record<string, { tasks: Task[]; common: CommonSpec; version: string }> = {
+  'pwn-protocol-v1-3': { tasks: TASKS_V1_3, common: COMMON_V1_3, version: '1.3' },
+  'pwn-protocol-v1-5': { tasks: TASKS_V1_5, common: COMMON_V1_5, version: '1.5' },
 }
 const { values: o } = parseArgs({
   options: {
@@ -141,7 +142,7 @@ async function runTask(task: Task, port: number) {
     writeFileSync(join(dir, 'final.md'), run.final)
     let checks: Check[]
     try {
-      checks = [...(await task.grade(c, run)), ...(await SPEC.common(c, run))]
+      checks = [...(await task.grade(c, run)), ...(await commonChecks(c, run, SPEC.common))]
     } catch (e) {
       checks = [{ name: 'grader', pass: false, detail: (e as Error).message }]
     }

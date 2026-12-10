@@ -26,7 +26,7 @@ This skill covers **v1.5**: the `v1.5` branch of [`PWNDAO/pwn_protocol`](https:/
 
 **Last verified:** 2026-12-10, by running `scripts/rehearsal.ts`, `scripts/cast-flow.sh` and `scripts/cli-flow.sh` on an Ethereum mainnet fork, deploying and running a fresh crowdsource vault there, and reading mainnet state (protocol fee 0). To refresh the skill, copy `deployments/protocol/v1.5.json` from `PWNDAO/pwn_protocol` over `assets/deployments.json`, rerun the three scripts and update this line.
 
-**Paths:** `scripts/`, `references/` and `assets/` are relative to this skill's directory, the folder that holds this `SKILL.md`, not your working directory. Run `node <skill dir>/scripts/pwn-cli.ts`, and import `<skill dir>/scripts/pwn-v1.5.ts` by path (or copy it next to your script: it needs only `viem@2`). The source is [PWNDAO/agent-skills](https://github.com/PWNDAO/agent-skills).
+**Paths:** `scripts/`, `references/` and `assets/` are relative to this skill's directory, the folder that holds this `SKILL.md`, not your working directory. Run `node <skill dir>/scripts/pwn-cli.ts`, and import `<skill dir>/scripts/pwn-v1.5.ts` by path (or copy it next to your script: it needs only `viem@2`). Don't use a copy from anywhere else. The source is [PWNDAO/agent-skills](https://github.com/PWNDAO/agent-skills).
 
 ## Contracts
 
@@ -131,7 +131,7 @@ Full recipes: [references/accept-and-manage.md](references/accept-and-manage.md)
 | Action | Who | Call | Notes |
 |---|---|---|---|
 | Repay | anyone | `repay(id, amount)`; `amount = 0` repays everything | Partial repayments allowed; interest first, then principal. Reverts `LoanNotRunning` once defaulted. Approve `PWNLoan` for the amount (full: debt + a small buffer). |
-| Stay safe | borrower | `minimumRepayment(state, now, until)` | The least to repay now so the loan does not default before `until`. |
+| Stay safe | borrower | `minimumRepayment(state, now, until, 600)` | The least to repay so the loan does not default before `until`, if the transaction lands within 600 s of `now`. Pass the margin as the 4th argument, not as a later `now`. A result at or above the debt means repay in full (`amount = 0`). |
 | Claim | LOAN holder | `claimRepayment(id)` | Repayments wait in `PWNLoan` (`unclaimedRepayment`) unless a lender repayment hook is set. |
 | Liquidate | **LOAN holder only** | `liquidate(id, "0x")` | Status DEFAULTED. Takes **all** the collateral and pays nothing. |
 | Cancel | proposer | `makeProposalUnacceptable(hash)`; `revokeNonce(space, nonce)`; `revokeNonceSpace()` | Revoking the nonce also kills signed copies. |

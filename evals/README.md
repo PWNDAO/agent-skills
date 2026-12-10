@@ -88,4 +88,4 @@ Each task directory holds `prompt.md`, `transcript.jsonl`, `final.md` (the agent
 
 Read the transcripts of failed tasks before changing the skill. A failure is useful when it shows a step agents get wrong. Then change `SKILL.md` or the helpers, rerun the failed tasks, and rerun the whole suite before you publish. Agents are not deterministic: run a task several times before you trust a single pass or fail.
 
-To add a task, add an entry to `TASKS` in `tasks.ts` with a `prompt`, an optional `setup` and a `grade` that returns checks. Grade outcomes: chain state, files and the final message. Don't grade the exact commands an agent ran.
+To add a task, add an entry to `TASKS` in `tasks.ts` (v1.3) or `tasks-v1-5.ts` (v1.5) with a `prompt`, an optional `setup` and a `grade` that returns checks. Helpers both use, and the checks every task gets, are in `shared.ts`. Grade outcomes: chain state, files and the final message. Don't grade the exact commands an agent ran.

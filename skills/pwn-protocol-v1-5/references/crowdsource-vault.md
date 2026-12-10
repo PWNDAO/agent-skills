@@ -2,9 +2,9 @@
 
 `src/periphery/crowdsource/PWNCrowdsourceLenderVault.sol`. An ERC-4626 vault in which many depositors pool one credit token to fund **one** Installments loan to one borrower on terms fixed at deployment. One vault per deal.
 
-| Chain | Vault | Notes when last verified |
+| Chain | Vault | Notes |
 |---|---|---|
-| Ethereum | `0x77A63952572Dd0EAa7Fd21a3fDeaa80b4071A5e8` | "BordelMortgageVaultShare" (BORDEL), USDC, weETH collateral, 2.5% APR, LTV 75%. Funded loan #63; RUNNING. |
+| Ethereum | `0x77A63952572Dd0EAa7Fd21a3fDeaa80b4071A5e8` | "BordelMortgageVaultShare" (BORDEL), USDC, weETH collateral, 2.5% APR, LTV 75% (terms fixed at deployment). Read its stage and loan with `getVault` / `pwn-cli.ts vault`. |
 | Sepolia | `0x2474d856d1463435932866de8118CC40Ed3c01d8` | test vault |
 
 Anyone can deploy another one. **Check `getVault(...).genuine`** (its `loanContract` is `PWNLoan` and its `product` the deployed Installments product) and read its offer before depositing or borrowing.

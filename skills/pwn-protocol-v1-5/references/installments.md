@@ -76,7 +76,7 @@ defaulted ⇔ debt(t) > limit(t)
 - With no repayment the loan defaults **by the end of the postponement** as soon as any interest has accrued, and usually a little before.
 - After that the borrower must keep `debt ≤ limit`: in effect, amortize the principal linearly over `duration − postponement` and pay the interest as it accrues.
 - `DEFAULTED` is final: `repay` reverts `LoanNotRunning`, and the LOAN holder may `liquidate` at once.
-- Helpers: `debtLimitAt`, `isDefaultedAt`, `safeUntil(state, from)` (the last second it is not defaulted without repayment), `minimumRepayment(state, now, until)` (the least to repay now so it is not defaulted at `until`). They match `getDefaultDebtLimit(loanContract, loanId, timestamp)` exactly; the rehearsal asserts it.
+- Helpers: `debtLimitAt`, `isDefaultedAt`, `safeUntil(state, from)` (the last second it is not defaulted without repayment), `minimumRepayment(state, now, until, landWithin)` (the least to repay so it is not defaulted at `until`, wherever the transaction lands in `[now, now + landWithin]`). They match `getDefaultDebtLimit(loanContract, loanId, timestamp)` exactly; the rehearsal asserts it.
 
 ### Example
 

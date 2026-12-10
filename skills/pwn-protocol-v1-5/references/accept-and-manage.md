@@ -66,14 +66,15 @@ console.log(await describeLoan(pub, info, { safeFor: parseDuration('7d') }))
 
 ```ts
 const s = info.installments!                         // InstallmentsLoanState
-const amount = minimumRepayment(s, now + 600, now + 14 * 86400)   // least to stay safe for 14 days, with 10 min of slack to land
+const amount = minimumRepayment(s, now, now + 14 * 86400, 600)    // least to stay safe for 14 days if it lands within 600 s
 await send(approveTx(info.credit, amount))
 await send(repayTx(loanId, amount))                  // repay(loanId, amount)
 // full: repayTx(loanId, 0n) after approving the debt + a small buffer (interest steps up every 365d/apr seconds)
 ```
 
 - Interest is paid first, then principal. A repayment below the accrued interest only reduces the interest.
-- `minimumRepayment` returns 0 when the loan is safe until the target without repaying. If the target is at or past `defaultTimestamp`, only a full repayment is safe.
+- `minimumRepayment` returns 0 when the loan is safe until the target without repaying. If the target is at or past `defaultTimestamp`, or the result is at or above the current debt, only a full repayment (`repayTx(loanId, 0n)`) is safe: an amount above the debt reverts `InvalidRepaymentAmount`.
+- Give the landing margin as the 4th argument (`landWithin`, seconds), never as a later `now`. A repayment that lands earlier than planned can meet one more interest step before the target, so the amount for `now + 600` alone can leave the loan to default early. If the transaction may land after the window, compute again.
 - `repay` after the default reverts `LoanNotRunning`: **check `safeUntil` early** and repay before it.
 - The full repayment returns the collateral to the borrower in the same transaction.
 

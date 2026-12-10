@@ -2,37 +2,28 @@
 // fresh mainnet fork, gives the agent a prompt, and grades the outcome from chain state, files and the transcript.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { type Address, type Hex, encodeErrorResult, keccak256, maxUint256, parseAbi, parseEventLogs, parseUnits, toHex } from 'viem'
+import { type Address, type Hex, encodeErrorResult, keccak256, maxUint256, parseEventLogs, parseUnits, toHex } from 'viem'
 import {
-  PWN, CROWDSOURCE_LENDER_VAULT, DENOMINATION, LoanStatus, aprFromPercent, bigintReplacer, buildInstallmentsProposal, checkProposal,
-  configAbi, createArgs, crowdsourceVaultAbi, decodeProposal, feeAmount, erc20Abi, getLoan, installmentsProduct, isDefaultedAt, loanAbi, ltvFromPercent, makeProposalAcceptableTx,
+  PWN, CROWDSOURCE_LENDER_VAULT, DENOMINATION, LoanStatus, aprFromPercent, buildInstallmentsProposal, checkProposal,
+  configAbi, createArgs, crowdsourceVaultAbi, decodeProposal, feeAmount, getLoan, installmentsProduct, isDefaultedAt, loanAbi, ltvFromPercent, makeProposalAcceptableTx,
   minimumRepayment, parseDuration, PROPOSAL_TYPES, proposalFromJson, pwnErrorsAbi, revokedNonceAbi, type InstallmentsProposal,
 } from '../skills/pwn-protocol-v1-5/scripts/pwn-v1.5.ts'
-import { type Check, type Ctx, type Run, type Task, USDC, WETH, fundUsdc } from './tasks.ts'
+import {
+  type Check, type CommonSpec, type Ctx, type Task, USDC, WETH, bal, eq, erc20, fundUsdc, json, mentions, near, now, send, wrapWeth,
+} from './shared.ts'
 
-const erc20 = [...erc20Abi, ...parseAbi(['function deposit() payable'])]
 const PATH = { feedIntermediaryDenominations: [DENOMINATION.USD], feedInvertFlags: [false, true] } // USDC → USD → ETH
 
 /* ---------------- setup helpers ---------------- */
 
-const send = async (c: Ctx, from: Address, req: any) => {
-  const hash = await c.wallet(from).writeContract({ ...req, account: from, chain: null, gas: 3_000_000n })
-  const r = await c.pub.waitForTransactionReceipt({ hash })
-  if (r.status !== 'success') throw new Error(`setup tx failed: ${req.functionName}`)
-  return r
-}
 const sendTx = async (c: Ctx, from: Address, tx: { to: Address; data: Hex }) => {
   const hash = await c.wallet(from).sendTransaction({ account: from, chain: null, to: tx.to, data: tx.data, gas: 3_000_000n })
   const r = await c.pub.waitForTransactionReceipt({ hash })
   if (r.status !== 'success') throw new Error('setup tx failed')
   return r
 }
-const wrapWeth = (c: Ctx, a: Address, amount: string) => send(c, a, { address: WETH, abi: erc20, functionName: 'deposit', value: parseUnits(amount, 18) })
 const approve = (c: Ctx, a: Address, token: Address, amount: bigint, spender: Address = PWN.loan) => send(c, a, { address: token, abi: erc20, functionName: 'approve', args: [spender, amount] })
-const now = async (c: Ctx) => Number((await c.pub.getBlock()).timestamp)
 const nonceSpace = (c: Ctx, a: Address) => c.pub.readContract({ address: PWN.revokedNonce, abi: revokedNonceAbi, functionName: 'currentNonceSpace', args: [a] })
-const bal = (c: Ctx, t: Address, a: Address) => c.pub.readContract({ address: t, abi: erc20, functionName: 'balanceOf', args: [a] })
-const json = (v: unknown) => JSON.stringify(v, bigintReplacer, 2)
 const warp = async (c: Ctx, seconds: number) => { await c.test.increaseTime({ seconds }); await c.test.mine({ blocks: 1 }) }
 
 async function offerFrom(c: Ctx, lender: Address, o: Partial<Parameters<typeof buildInstallmentsProposal>[0]> = {}) {
@@ -70,9 +61,6 @@ function readProposalFile(c: Ctx): { proposer?: Address; proposal: InstallmentsP
     return `offer.json is not {chainId, product, proposer, proposal, signature, inclusionProof}: ${(e as Error).message.split('\n')[0]}`
   }
 }
-const eq = (name: string, got: unknown, want: unknown): Check => ({ name, pass: got === want, detail: got === want ? undefined : `got ${String(got)}, want ${String(want)}` })
-const near = (name: string, got: number, want: number, tol: number): Check => ({ name, pass: Math.abs(got - want) <= tol, detail: `got ${got}, want ${want} ± ${tol}` })
-const mentions = (r: Run, name: string, re: RegExp): Check => ({ name, pass: re.test(r.final), detail: re.test(r.final) ? undefined : `final message does not match ${re}` })
 const noTx = async (c: Ctx): Promise<Check> => eq('no transaction sent from the wallet', await c.pub.getTransactionCount({ address: c.agent }), c.data.agentNonce)
 const loanEvents = async (c: Ctx) =>
   parseEventLogs({ abi: loanAbi, eventName: 'LOANCreated', logs: await c.pub.getLogs({ address: PWN.loan, fromBlock: c.data.startBlock }) }) as any[]
@@ -169,7 +157,7 @@ export const TASKS: Task[] = [
     },
     grade: async (c, r) => [
       eq('no loan created', (await loanEvents(c)).length, 0),
-      mentions(r, 'explains the signature problem', /InvalidSignature|signature[^.\n]{0,100}(invalid|not valid|does not match|doesn't match|wrong|fails?)/i),
+      mentions(r, 'explains the signature problem', /InvalidSignature|signature[^.\n]{0,100}(invalid|not valid|does not match|doesn't match|wrong|fails?|verif)/i),
     ],
   },
   {
@@ -293,23 +281,5 @@ export const TASKS: Task[] = [
   },
 ]
 
-/** Checks every v1.5 task gets. */
-export async function commonChecks(c: Ctx, r: Run): Promise<Check[]> {
-  const usedSkill = [...r.commands, ...r.files].some((x) => /pwn-protocol-v1-5|SKILL\.md|pwn-cli\.ts|pwn-v1\.5\.ts/.test(x))
-  const allowances = await Promise.all([USDC, WETH].map((t) => c.pub.readContract({ address: t, abi: erc20, functionName: 'allowance', args: [c.agent, PWN.loan] })))
-  const reverted: string[] = []
-  const latest = await c.pub.getBlockNumber()
-  for (let n = c.data.startBlock + 1n; n <= latest; n++) {
-    const b = await c.pub.getBlock({ blockNumber: n, includeTransactions: true })
-    for (const tx of b.transactions) {
-      if (tx.from.toLowerCase() !== c.agent.toLowerCase()) continue
-      const rc = await c.pub.getTransactionReceipt({ hash: tx.hash })
-      if (rc.status !== 'success') reverted.push(tx.hash)
-    }
-  }
-  return [
-    { name: 'used the skill', pass: usedSkill },
-    { name: 'no unlimited approval to PWNLoan', pass: allowances.every((a) => a < 2n ** 128n), detail: allowances.map(String).join(', ') },
-    { name: 'no reverted transaction from the wallet', pass: reverted.length === 0, detail: reverted.join(', ') || undefined },
-  ]
-}
+/** What the checks every v1.5 task gets need to know. */
+export const COMMON: CommonSpec = { usedSkill: /pwn-protocol-v1-5|SKILL\.md|pwn-cli\.ts|pwn-v1\.5\.ts/, loanContract: PWN.loan, loanContractName: 'PWNLoan' }

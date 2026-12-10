@@ -24,7 +24,7 @@ Get the hash from:
 - `proposalHash(chainId, proposal)` in the helper, or
 - `PWNLoan.hashProposal(product, abi.encode(proposal))` on-chain (`cast call 0xc587…4217 "hashProposal(address,bytes)(bytes32)" <product> <abi.encode(proposal)>`). It decodes only the proposal, so acceptor values appended to `proposalData` do not change it.
 
-**Do not use `product.DOMAIN_SEPARATOR()`.** The product computes a standard separator (without salt) that `PWNLoan` never uses; typed data built on it gives a third, wrong digest.
+**Do not use `product.DOMAIN_SEPARATOR()`.** It is the standard separator without a salt, the one `eth_signTypedData_v4` builds when the domain has no salt, so it gives the same wrong digest. `PWNLoan` never uses it.
 
 `hashStruct(Proposal)` is standard EIP-712 (`proposalStructHash` = viem `hashStruct` with `PROPOSAL_TYPES`); only the domain separator is unusual.
 
@@ -66,7 +66,7 @@ The leaves are proposal hashes; the tree is OpenZeppelin `MerkleProof` style (so
 
 ## Nonces and credit limits
 
-- `PWNRevokedNonce` (shared with v1.3): `currentNonceSpace(owner)`, `revokeNonce(nonceSpace, nonce)`, `revokeNonces(nonceSpace, nonces[])`, `revokeNonceSpace()` (kills every proposal in the current space), `isNonceUsable(owner, space, nonce)`. Revocations apply to every PWN version using the registry.
+- `PWNRevokedNonce` (shared with v1.3): `currentNonceSpace(owner)`, `revokeNonce(nonceSpace, nonce)`, `revokeNonces(nonces[])` (in the caller's current nonce space), `revokeNonceSpace()` (kills every proposal in the current space), `isNonceUsable(owner, space, nonce)`. Revocations apply to every PWN version using the registry.
 - A single-use acceptance revokes the nonce; proposals sharing it die with it ("one of these" groups).
 - Multi-use acceptances add `creditAmount` to `PWNUtilizedCredit.utilizedCredit(proposer, utilizedCreditId)` and revert past `availableCreditLimit`. Repayments do not lower it. The id has no token key: share it only between proposals with the same credit token.
 - Revoking the nonce is the only way to cancel a signed proposal. `makeProposalUnacceptable` only clears the on-chain flag.

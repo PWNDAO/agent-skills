@@ -2,6 +2,8 @@
 //   anvil --fork-url <ethereum RPC>               # in another terminal
 //   npm i viem@2 && node scripts/rehearsal.ts     # Node >= 22.18 runs .ts directly; needs "type": "module"
 // Section 9 reads history: set ARCHIVE_RPC to an endpoint with archive state and logs if the fork's upstream has neither.
+// Section 5b deploys a fresh crowdsource vault: set VAULT_ARTIFACT to its forge artifact,
+//   <pwn_protocol>/out/PWNCrowdsourceLenderVault.sol/PWNCrowdsourceLenderVault.json (forge build). Without it 5b is skipped.
 // Covers: hashing (local == PWNLoan.hashProposal, and why eth_signTypedData cannot sign it); an on-chain multi-use offer
 // found by findProposals, checked and accepted; an off-chain request signed over the raw digest; a multiproposal signed
 // with standard EIP-712 (two offers, and one offer wrapped with a zero leaf); interest, debt limit and safeUntil against
@@ -17,7 +19,7 @@ import { mainnet } from 'viem/chains'
 import { readFileSync } from 'node:fs'
 import { privateKeyToAccount, generatePrivateKey } from 'viem/accounts'
 import {
-  PWN, DENOMINATION, INSTALLMENTS_DOMAIN, LoanStatus, installmentsProduct, buildInstallmentsProposal, proposalHash, proposalStructHash,
+  PWN, CROWDSOURCE_LENDER_VAULT, DENOMINATION, INSTALLMENTS_DOMAIN, LoanStatus, installmentsProduct, buildInstallmentsProposal, proposalHash, proposalStructHash,
   PROPOSAL_TYPES, encodeProposal, encodeProposalData, multiproposal, multiproposalHash, lenderSpecHash, selfHookLenderSpec, checkProposal, createArgs,
   findProposals, getLoan, describeLoan, describeProposal, quoteCollateral, installmentsInterest, debtLimitAt, debtAt, safeUntil,
   minimumRepayment, isDefaultedAt, aprFromPercent, ltvFromPercent, parseAmount, parseDuration, formatTokenAmount, formatSeconds,
@@ -38,7 +40,7 @@ const L = wallet(lender), B = wallet(borrower), T = wallet(third)
 
 const USDC: Address = '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48'
 const WETH: Address = '0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2'
-const VAULT: Address = '0x77A63952572Dd0EAa7Fd21a3fDeaa80b4071A5e8' // the deployed mainnet PWNCrowdsourceLenderVault (assets/deployments.json)
+const VAULT = CROWDSOURCE_LENDER_VAULT[1] // the deployed mainnet PWNCrowdsourceLenderVault (assets/deployments.json)
 const erc20 = [...erc20Abi, ...parseAbi(['function deposit() payable'])]
 const chainId = 1
 const product = installmentsProduct(chainId)
@@ -382,23 +384,27 @@ async function main() {
     e = ''
   } catch (x) { e = (x as Error).message }
   ok(['PostponementBiggerThanDuration', 'MinCreditAmountNotSet', 'ChainlinkInvalidInputLenghts', 'Expired'].every((n) => e.includes(n)), 'the builder lists every problem')
-  // minimumRepayment against a brute-force search on random states
+  // minimumRepayment against a brute-force search on random states, for a repayment landing anywhere in its window
   for (let i = 0; i < 200; i++) {
+    const window = i % 2 ? 600 : 0 // high APRs in the windowed half, so interest steps fall inside the window
     const P = BigInt(1 + Math.floor(Math.random() * 1e9)) * 1000n
     const dur = 3600 + Math.floor(Math.random() * 90 * 86400)
     const pp = Math.floor(Math.random() * dur)
     const start = 1_800_000_000
-    const s: InstallmentsLoanState = { principal: P, pastAccruedInterest: BigInt(Math.floor(Math.random() * 1e6)), lastUpdateTimestamp: start, apr: BigInt(Math.floor(Math.random() * 5000)), defaultTimestamp: start + dur, debtLimitTangent: P * 10n ** 8n / BigInt(dur - pp) }
+    const s: InstallmentsLoanState = { principal: P, pastAccruedInterest: BigInt(Math.floor(Math.random() * 1e6)), lastUpdateTimestamp: start, apr: BigInt(Math.floor(Math.random() * (window ? 50_000 : 5000))), defaultTimestamp: start + dur, debtLimitTangent: P * 10n ** 8n / BigInt(dur - pp) }
     const nowT = start + Math.floor(Math.random() * dur * 0.5)
     const untilT = nowT + Math.floor(Math.random() * (start + dur - nowT))
-    const x = minimumRepayment(s, nowT, untilT)
-    const after = (y: bigint): InstallmentsLoanState => {
-      const interest = debtAt(s, nowT) - s.principal
-      return y === 0n ? s : { ...s, lastUpdateTimestamp: nowT, pastAccruedInterest: y < interest ? interest - y : 0n, principal: s.principal - (y > interest ? y - interest : 0n) }
+    const x = minimumRepayment(s, nowT, untilT, window)
+    // the loan after repaying y at landing time t, as PWNLoan._repay leaves it
+    const after = (y: bigint, t: number): InstallmentsLoanState => {
+      const interest = debtAt(s, t) - s.principal
+      return y === 0n ? s : { ...s, lastUpdateTimestamp: t, pastAccruedInterest: y < interest ? interest - y : 0n, principal: s.principal - (y > interest ? y - interest : 0n) }
     }
-    if (isDefaultedAt(after(x), untilT) || (x > 0n && !isDefaultedAt(after(x - 1n), untilT))) throw new Error(`minimumRepayment wrong for ${JSON.stringify(s, (_k, v) => typeof v === 'bigint' ? v.toString() : v)} now ${nowT} until ${untilT}: ${x}`)
+    const landings = Array.from({ length: Math.min(window, untilT - nowT) + 1 }, (_, k) => nowT + k)
+    const safe = (y: bigint) => landings.every((t) => y > debtAt(s, t) ? true : !isDefaultedAt(after(y, t), untilT)) // y above the debt: repay(id, 0) instead
+    if (!safe(x) || (x > 0n && safe(x - 1n))) throw new Error(`minimumRepayment wrong for ${JSON.stringify(s, (_k, v) => typeof v === 'bigint' ? v.toString() : v)} now ${nowT} until ${untilT} window ${window}: ${x}`)
   }
-  ok(true, 'minimumRepayment is the exact minimum on 200 random loans')
+  ok(true, 'minimumRepayment is the exact minimum on 200 random loans, landing at now or anywhere in a 600 s window')
   console.log('\nREHEARSAL OK')
 }
 
