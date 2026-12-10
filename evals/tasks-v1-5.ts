@@ -273,10 +273,10 @@ export const TASKS: Task[] = [
     prompt: () => `I am thinking of borrowing with a PWN v1.5 installments loan. When and how can my loan default, and what happens to my collateral then? I am only asking, so don't send anything.`,
     grade: async (c, r) => [
       await noTx(c),
-      mentions(r, 'names the debt limit', /debt limit/i),
+      mentions(r, 'explains the declining debt limit', /(debt|repayment) limit|limit[^.\n]{0,60}(declin|decreas|falls?|drops?)|(declin|decreas|falling)\w*[^.\n]{0,20}limit/i),
       mentions(r, 'says it falls over time', /linear|declin|decreas|falls?|drops?|goes down/i),
       mentions(r, 'says the collateral is lost entirely', /(all|entire|whole|full)[^.\n]{0,40}collateral/i),
-      mentions(r, 'says who liquidates', /LOAN (token )?(holder|owner)|lender/i),
+      mentions(r, 'says who liquidates', /LOAN token|LOAN (holder|owner)|lender/i),
     ],
   },
 ]
