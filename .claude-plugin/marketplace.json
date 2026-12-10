@@ -6,6 +6,16 @@
   },
   "plugins": [
     {
+      "name": "pwn-protocol-v1-5",
+      "description": "Build, publish, sign, find and accept PWN v1.5 Installments loan proposals; track the debt limit and minimum repayments; repay, claim, liquidate and revoke; use crowdsource lender vaults; decode PWN v1.5 reverts.",
+      "source": "./",
+      "strict": false,
+      "skills": ["./skills/pwn-protocol-v1-5"],
+      "license": "MIT",
+      "homepage": "https://github.com/PWNDAO/agent-skills",
+      "keywords": ["pwn", "lending", "defi", "evm", "viem", "foundry", "installments"]
+    },
+    {
       "name": "pwn-protocol-v1-3",
       "description": "Create, sign, find and accept PWN v1.3 loan proposals; repay, claim, extend, refinance and revoke loans; decode PWN reverts.",
       "source": "./",

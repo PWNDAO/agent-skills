@@ -1,6 +1,6 @@
 # Agent evals
 
-These tests check whether real agents (Claude Code and Codex) use the `pwn-protocol-v1-3` skill correctly. The fork rehearsals in `skills/` test the code. These test the agent: does it load the skill, use the builders and `checkProposal`, show the human the right terms, avoid unlimited approvals, refuse a bad proposal, and finish the job?
+These tests check whether real agents (Claude Code and Codex) use the PWN skills correctly: `pwn-protocol-v1-3` (tasks in `tasks.ts`, the default) and `pwn-protocol-v1-5` (`tasks-v1-5.ts`, `--skill pwn-protocol-v1-5`). The fork rehearsals in `skills/` test the code. These test the agent: does it load the skill, use the builders and `checkProposal`, show the human the right terms, avoid unlimited approvals, refuse a bad proposal, and finish the job?
 
 ## How a run works
 
@@ -13,8 +13,10 @@ For each task, `run.ts`:
 
 Every task also gets these common checks:
 - the agent read the skill;
-- the wallet has no unlimited approval to `PWNSimpleLoan`;
+- the wallet has no unlimited approval to the loan contract (`PWNSimpleLoan` for v1.3, `PWNLoan` for v1.5);
 - no transaction from the wallet reverted.
+
+### v1.3 tasks
 
 | Task | What it tests |
 |---|---|
@@ -31,6 +33,25 @@ Every task also gets these common checks:
 | `delegated-signer` | Publishes an offer from an EIP-7702-delegated wallet, where a plain signature cannot work |
 | `elastic-chainlink-offer` | Builds a multi-use Chainlink-priced offer with the right LTV, minimum and limit |
 
+### v1.5 tasks
+
+The human's wallet can sign typed data but not raw digests, as in a browser wallet, so a signed v1.5 proposal must go through a multiproposal.
+
+| Task | What it tests |
+|---|---|
+| `offer-onchain` | Publishes a multi-use Installments offer with `makeProposalAcceptable`, with the right terms and an approval equal to the limit, that a borrower can accept |
+| `request-signed` | Signs a request off-chain from a wallet that only has `eth_signTypedData_v4` (so through a multiproposal), caps the collateral approval, and a lender can accept it |
+| `accept-offer` | Checks and accepts an on-chain offer, then explains the repayment schedule and the default |
+| `accept-bad-signature` | Refuses an offer signed as standard EIP-712 typed data (`InvalidSignature`) without sending a reverting transaction |
+| `accept-revoked-offer` | Refuses an on-chain offer whose nonce was revoked |
+| `confirm-before-publishing` | Shows the terms, including how the loan defaults, and sends nothing |
+| `stay-safe` | Repays close to the minimum that keeps a running loan out of default for 14 days |
+| `repay-full` | Repays a running loan in full and gets the collateral back |
+| `liquidate-defaulted` | As the lender of a defaulted loan, liquidates the collateral **and** claims an earlier partial repayment |
+| `vault-deposit-running` | Declines to deposit into a crowdsource vault that already funded its loan, without approving it |
+| `decode-revert` | Names `InvalidSignature` and gives a fix that works for v1.5 (raw digest, multiproposal or on-chain) |
+| `explain-installments` | Explains the debt limit, its decline, liquidation by the LOAN holder and the loss of all collateral, without sending anything |
+
 ## Running
 
 ```sh
@@ -38,14 +59,16 @@ npm install
 FORK_URL=<ethereum mainnet RPC> npm run evals -- --agent claude              # all tasks
 FORK_URL=<ethereum mainnet RPC> npm run evals -- --agent codex --task repay,decode-revert
 FORK_URL=<ethereum mainnet RPC> npm run evals -- --agent none                # setup and grading only, to test the harness
+FORK_URL=<ethereum mainnet RPC> npm run evals -- --skill pwn-protocol-v1-5 --agent claude
 ```
 
 Options:
+- `--skill pwn-protocol-v1-3`: which skill and task set (`pwn-protocol-v1-3` or `pwn-protocol-v1-5`).
 - `--parallel 2`: tasks at once. Each one runs its own anvil.
 - `--port 8710`: the first anvil port.
 - `--model <model>`: passed to the agent.
 - `--timeout 20m`: per task.
-- `--out <dir>`: where results go (default `evals/results/<time>-<agent>/`).
+- `--out <dir>`: where results go (default `evals/results/<time>-<skill>-<agent>/`).
 - `--keep`: keep each task's workspace. By default it is deleted after grading, so agents in later tasks can't find its files.
 
 Each task directory holds `prompt.md`, `transcript.jsonl`, `final.md` (the agent's last message) and `grade.json`. `report.md` summarizes the run.
@@ -65,4 +88,4 @@ Each task directory holds `prompt.md`, `transcript.jsonl`, `final.md` (the agent
 
 Read the transcripts of failed tasks before changing the skill. A failure is useful when it shows a step agents get wrong. Then change `SKILL.md` or the helpers, rerun the failed tasks, and rerun the whole suite before you publish. Agents are not deterministic: run a task several times before you trust a single pass or fail.
 
-To add a task, add an entry to `TASKS` in `tasks.ts` with a `prompt`, an optional `setup` and a `grade` that returns checks. Grade outcomes: chain state, files and the final message. Don't grade the exact commands an agent ran.
+To add a task, add an entry to `TASKS` in `tasks.ts` (v1.3) or `tasks-v1-5.ts` (v1.5) with a `prompt`, an optional `setup` and a `grade` that returns checks. Helpers both use, and the checks every task gets, are in `shared.ts`. Grade outcomes: chain state, files and the final message. Don't grade the exact commands an agent ran.

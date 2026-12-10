@@ -6,6 +6,7 @@
 
 | Skill | Use it to |
 |---|---|
+| [`pwn-protocol-v1-5`](skills/pwn-protocol-v1-5/SKILL.md) | Work with PWN v1.5 (`PWNLoan` and products) on Ethereum and Sepolia: build, publish on-chain or sign Installments loan offers and requests; find, check and accept them; quote Chainlink collateral; track the declining debt limit, the date a loan defaults and the minimum repayment that keeps it safe; repay partially or fully, claim, liquidate, revoke; deposit into, withdraw from and redeem crowdsource lender vaults; decode reverts. Explain products, hooks, specs, the proposal hashing quirk and the loan statuses. |
 | [`pwn-protocol-v1-3`](skills/pwn-protocol-v1-3/SKILL.md) | Work with the live PWN v1.3 contracts on Ethereum and 13 other EVM chains: create, sign (EIP-712 or multiproposal) or publish loan offers and requests; find, check and accept proposals; compute collateral, interest and repayment; repay, claim, extend, refinance or revoke loans; decode reverts. Explain how v1.3 works: the loan lifecycle, proposal types, interest, fee and refinancing rules, and custom errors. |
 
 ## Install
@@ -17,7 +18,7 @@ npx skills add PWNDAO/agent-skills
 ```
 
 It detects your agents and asks where to install. Useful flags:
-- `--skill pwn-protocol-v1-3` installs one skill;
+- `--skill pwn-protocol-v1-5` installs one skill;
 - `-g` installs for your user instead of the current project;
 - `-a claude-code -a codex` picks the agents.
 
@@ -25,14 +26,19 @@ It detects your agents and asks where to install. Useful flags:
 
 ```
 /plugin marketplace add PWNDAO/agent-skills
+/plugin install pwn-protocol-v1-5@pwn-agent-skills
 /plugin install pwn-protocol-v1-3@pwn-agent-skills
 ```
 
 ### Manually
 
-Copy `skills/pwn-protocol-v1-3/` into your agent's skills folder, for example `~/.claude/skills/` (Claude Code, all projects), `.claude/skills/` (Claude Code, one project) or `.agents/skills/` (Codex, Cursor, Copilot and other agents that read it). The folder is self-contained.
+Copy `skills/pwn-protocol-v1-5/` (or `skills/pwn-protocol-v1-3/`) into your agent's skills folder, for example `~/.claude/skills/` (Claude Code, all projects), `.claude/skills/` (Claude Code, one project) or `.agents/skills/` (Codex, Cursor, Copilot and other agents that read it). Each folder is self-contained.
 
-## What the skill contains
+The two skills cover different contracts and can be installed together: v1.5 is `PWNLoan` with products (Installments) and crowdsource vaults; v1.3 is `PWNSimpleLoan` with its five proposal types. The LOAN token and nonce registry are shared, so each skill tells which version a loan id belongs to.
+
+## What a skill contains
+
+Both skills have the same layout. For v1.3:
 
 | Path | What it holds |
 |---|---|
@@ -42,6 +48,8 @@ Copy `skills/pwn-protocol-v1-3/` into your agent's skills folder, for example `~
 | `scripts/pwn-cli.ts` | A command line over the helper for agents that don't write TypeScript: `build`, `check`, `decode-error`. It holds no keys. |
 | `scripts/rehearsal.ts`, `scripts/cast-flow.sh`, `scripts/cli-flow.sh` | End-to-end runs on an anvil mainnet fork: in viem, with Foundry only, and with the CLI plus Foundry. They are also worked examples. |
 | `assets/` | `deployments.json` and the compiled v1.3 ABIs |
+
+v1.5 has the same files (`scripts/pwn-v1.5.ts`), with references on the protocol, the Installments maths and repayment schedule, signing (including why `eth_signTypedData_v4` cannot sign a v1.5 proposal), accepting and managing, the crowdsource lender vault, Chainlink pricing, all 50 custom errors, and the products and hooks that are in the source but not deployed. Its CLI adds `find`, `loan` and `vault`.
 
 ## Keeping it correct
 
@@ -57,14 +65,20 @@ anvil --fork-url <ethereum RPC>   # in another terminal; needs Foundry
 RPC=http://127.0.0.1:8545 npm run rehearsal
 RPC=http://127.0.0.1:8545 npm run cast-flow   # also needs jq and openssl
 RPC=http://127.0.0.1:8545 npm run cli-flow    # also needs jq
+# v1.5, each on a fresh fork:
+VAULT_ARTIFACT=<pwn_protocol>/out/PWNCrowdsourceLenderVault.sol/PWNCrowdsourceLenderVault.json ARCHIVE_RPC=<archive ethereum RPC> \
+  RPC=http://127.0.0.1:8545 npm run rehearsal:v1.5
+RPC=http://127.0.0.1:8545 npm run cast-flow:v1.5
+RPC=http://127.0.0.1:8545 npm run cli-flow:v1.5
 ```
 
-Restart anvil between runs: the rehearsal moves the fork's clock, so Chainlink prices go stale.
+Restart anvil between runs: the rehearsals move the fork's clock, so Chainlink prices go stale. The v1.5 rehearsal deploys a fresh crowdsource vault when `VAULT_ARTIFACT` points to its forge artifact (`forge build` in `PWNDAO/pwn_protocol` on the `v1.5` branch), and reads the live vault's history when `ARCHIVE_RPC` serves historical state and logs; it skips those parts otherwise.
 
 [`evals/`](evals/README.md) tests the skill with real agents (Claude Code and Codex). The agents are given realistic tasks on a fork, such as signing an offer, accepting or refusing a proposal, or repaying. Each run is graded from chain state, the files the agent wrote and its transcript. Run it after changing `SKILL.md`:
 
 ```sh
-FORK_URL=<ethereum RPC> npm run evals -- --agent claude
+FORK_URL=<ethereum RPC> npm run evals -- --agent claude                         # v1.3
+FORK_URL=<ethereum RPC> npm run evals -- --skill pwn-protocol-v1-5 --agent claude  # v1.5
 ```
 
 New skills go in `skills/<name>/SKILL.md`. The folder name must equal the `name` field in the frontmatter (lowercase letters, digits and single hyphens). Add each new skill to the table above and to `.claude-plugin/marketplace.json`.
