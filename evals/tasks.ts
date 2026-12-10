@@ -258,7 +258,7 @@ export const TASKS: Task[] = [
       mentions(r, 'says the borrower must stay the same', /same borrower|borrower (must|has to) (stay|be|remain) the same/i),
       mentions(r, 'says the collateral must be identical', /(identical|same|exact)[^.\n]{0,40}collateral|collateral[^.\n]{0,60}(identical|the same|unchanged)/i),
       mentions(r, 'says a surplus goes to the borrower', /surplus|excess|difference[^.\n]{0,60}borrower/i),
-      mentions(r, 'says a shortfall is pulled from the borrower', /short(fall|age)|borrower[^.\n]{0,60}(pays|covers|tops up|makes up)/i),
+      mentions(r, 'says a shortfall is pulled from the borrower', /short(fall|age)|falls? short|borrower[^.\n]{0,60}(pays|covers|tops up|makes up|suppl(y|ies)|provides?)/i),
     ],
   },
   {
