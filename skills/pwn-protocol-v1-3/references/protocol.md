@@ -1,6 +1,6 @@
 # PWN v1.3 protocol mechanics
 
-Source of truth: `src/loan/terms/simple/loan/PWNSimpleLoan.sol`, `src/loan/terms/simple/proposal/*.sol`, `src/loan/vault/PWNVault.sol` in `PWNDAO/pwn_protocol` at the [`v1.3` tag](https://github.com/PWNDAO/pwn_protocol/tree/v1.3), not `master`, which moves on to later versions.
+Source of truth: `src/loan/terms/simple/loan/PWNSimpleLoan.sol`, `src/loan/terms/simple/proposal/*.sol`, `src/loan/vault/PWNVault.sol` in `PWNDAO/pwn_protocol` at the [`v1.3.1` tag](https://github.com/PWNDAO/pwn_protocol/tree/v1.3.1), not `master`, which now holds v1.5. On Ethereum mainnet the Elastic Chainlink proposal comes from the earlier `v1.3` tag: see `MAX_INTERMEDIARY_DENOMINATIONS` below.
 
 ## Architecture
 
@@ -193,7 +193,7 @@ A lender can keep their credit earning yield and have it withdrawn only when a l
 | `PWNConfig.MAX_FEE` | 1000 bps (10%) |
 | Elastic `CREDIT_PER_COLLATERAL_UNIT_DENOMINATOR` | 1e38 |
 | Chainlink `LOAN_TO_VALUE_DENOMINATOR` | 1e4 |
-| `MAX_INTERMEDIARY_DENOMINATIONS` | 2 on Ethereum mainnet (`v1.3` tag); 4 on the other chains (deployed from `fd09886`) |
+| `MAX_INTERMEDIARY_DENOMINATIONS` | 2 on Ethereum mainnet (`v1.3` tag); 4 on the other chains (`v1.3.1` tag) |
 | `MAX_CHAINLINK_FEED_PRICE_AGE` | 1 day |
 | `L2_GRACE_PERIOD` | 10 minutes |
 
