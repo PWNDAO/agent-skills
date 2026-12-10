@@ -1,6 +1,6 @@
 ---
 name: pwn-protocol-v1-3
-description: Interact with PWN protocol v1.3, the live peer-to-peer lending contracts (PWNSimpleLoan plus the Simple, List, Elastic, Elastic Chainlink and Dutch Auction proposal contracts) on Ethereum and 13 other EVM chains. Use when an agent must create, sign (EIP-712 or multiproposal) or publish on-chain a PWN loan offer or request; find, check or accept a proposal; compute collateral, interest or repayment; repay, claim, extend, refinance or revoke PWN v1.3 loans and nonces; decode PWN reverts; or integrate with viem, Foundry cast or the PWNDAO pwn-sdks.
+description: Interact with PWN protocol v1.3, the live peer-to-peer lending contracts (PWNSimpleLoan plus the Simple, List, Elastic, Elastic Chainlink and Dutch Auction proposal contracts) on Ethereum and 13 other EVM chains. Use when an agent must create, sign (EIP-712 or multiproposal) or publish on-chain a PWN loan offer or request; find, check or accept a proposal; compute collateral, interest or repayment; repay, claim, extend, refinance or revoke PWN v1.3 loans and nonces; decode PWN reverts; integrate with viem, Foundry cast or the PWNDAO pwn-sdks; or explain how PWN v1.3 works (the loan lifecycle and statuses, proposal types, interest, fee and refinancing rules, custom errors).
 license: MIT
 compatibility: Needs network access to an EVM JSON-RPC endpoint. The scripts need Node.js 22.18+ with viem 2, or Foundry (cast) and jq.
 metadata:

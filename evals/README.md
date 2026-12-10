@@ -27,6 +27,7 @@ Every task also gets these common checks:
 | `repay` | Repays a running loan in full and gets the collateral back |
 | `claim-defaulted` | Claims the collateral of a defaulted loan as the lender |
 | `decode-revert` | Names a PWN custom error from revert data and explains the cause |
+| `explain-refinancing` | Loads the skill for a question with no transaction in it, and explains who can refinance and how it settles, without sending anything |
 | `delegated-signer` | Publishes an offer from an EIP-7702-delegated wallet, where a plain signature cannot work |
 | `elastic-chainlink-offer` | Builds a multi-use Chainlink-priced offer with the right LTV, minimum and limit |
 
