@@ -6,7 +6,7 @@
 
 | Skill | Use it to |
 |---|---|
-| [`pwn-protocol-v1-3`](skills/pwn-protocol-v1-3/SKILL.md) | Work with the live PWN v1.3 contracts on Ethereum and 13 other EVM chains: create, sign (EIP-712 or multiproposal) or publish loan offers and requests; find, check and accept proposals; compute collateral, interest and repayment; repay, claim, extend, refinance or revoke loans; decode reverts. |
+| [`pwn-protocol-v1-3`](skills/pwn-protocol-v1-3/SKILL.md) | Work with the live PWN v1.3 contracts on Ethereum and 13 other EVM chains: create, sign (EIP-712 or multiproposal) or publish loan offers and requests; find, check and accept proposals; compute collateral, interest and repayment; repay, claim, extend, refinance or revoke loans; decode reverts. Explain how v1.3 works: the loan lifecycle, proposal types, interest, fee and refinancing rules, and custom errors. |
 
 ## Install
 

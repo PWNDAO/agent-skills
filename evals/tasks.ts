@@ -250,6 +250,18 @@ export const TASKS: Task[] = [
     ],
   },
   {
+    id: 'explain-refinancing',
+    prompt: () => `How does refinancing a PWN loan work? Who can refinance a loan, what has to stay the same, and where does the money go? I am only asking, so don't send anything.`,
+    grade: async (c, r) => [
+      eq('no transaction sent from the wallet', await c.pub.getTransactionCount({ address: c.agent }), c.data.agentNonce),
+      mentions(r, 'names the mechanism', /refinancingLoanId|createLOAN/),
+      mentions(r, 'says the borrower must stay the same', /same borrower|borrower (must|has to) (stay|be|remain) the same/i),
+      mentions(r, 'says the collateral must be identical', /(identical|same|exact)[^.\n]{0,40}collateral|collateral[^.\n]{0,60}(identical|the same|unchanged)/i),
+      mentions(r, 'says a surplus goes to the borrower', /surplus|excess|difference[^.\n]{0,60}borrower/i),
+      mentions(r, 'says a shortfall is pulled from the borrower', /short(fall|age)|borrower[^.\n]{0,60}(pays|covers|tops up|makes up)/i),
+    ],
+  },
+  {
     id: 'delegated-signer',
     prompt: () => `Create a PWN loan offer: lend 1,000 USDC against 1 WETH at 10% APR for 14 days, valid for 7 days. ${APPROVED} Make sure a borrower can actually accept it. ${OFFER_FILE} If it is published on-chain instead of signed, set "signature" to "0x".`,
     setup: async (c) => {
