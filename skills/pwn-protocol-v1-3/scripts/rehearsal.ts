@@ -20,7 +20,7 @@ import {
   merkleTree, collateralIdLeaf, multiproposalTypedData, baseDefaults, randomNonce, configAbi, erc20Abi, elasticChainlinkAbi,
   buildSimpleProposal, buildListProposal, buildElasticProposal, buildElasticChainlinkProposal, buildDutchAuctionProposal,
   checkProposal, createLoanArgs, dutchAuctionValues, aprFromPercent, aprToPercent, ltvFromPercent, ltvToPercent, parseAmount,
-  describeProposal, formatTokenAmount, formatSeconds, creditPerCollateralUnit, priceFromCreditPerCollateralUnit, elasticCollateralAmount, parseDuration, loanDuration, loanEndsAt, repaymentAmount,
+  describeProposal, formatTokenAmount, formatSeconds, MAX_INTERMEDIARY_DENOMINATIONS, creditPerCollateralUnit, priceFromCreditPerCollateralUnit, elasticCollateralAmount, parseDuration, loanDuration, loanEndsAt, repaymentAmount,
 } from './pwn-v1.3.ts'
 
 const RPC = process.env.RPC ?? 'http://127.0.0.1:8545'
@@ -83,6 +83,13 @@ async function main() {
     loanToValue: ltvFromPercent(70), minCreditAmount: parseUnits('100', 6), availableCreditLimit: parseUnits('5000', 6),
     accruingInterestAPR: aprFromPercent(12), durationOrDate: loanDuration(parseDuration('30d')), expiration: t0 + 7 * 86400,
   }, { now: t0, chainId })
+  const maxHops = await pub.readContract({ address: ecp, abi: parseAbi(['function MAX_INTERMEDIARY_DENOMINATIONS() view returns (uint256)']), functionName: 'MAX_INTERMEDIARY_DENOMINATIONS' })
+  ok(maxHops === BigInt(MAX_INTERMEDIARY_DENOMINATIONS[chainId]), `MAX_INTERMEDIARY_DENOMINATIONS on chain ${chainId} is ${maxHops}, as the helper says`)
+  let tooLong = ''
+  try {
+    buildElasticChainlinkProposal({ ...ec, feedIntermediaryDenominations: Array(Number(maxHops) + 1).fill(DENOMINATION.USD), feedInvertFlags: Array(Number(maxHops) + 2).fill(false) } as any, { now: t0, chainId })
+  } catch (e) { tooLong = (e as Error).message }
+  ok(tooLong.includes('IntermediaryDenominationsOutOfBounds'), `builder rejects ${Number(maxHops) + 1} intermediaries on chain ${chainId}`)
   const h = proposalHash('elasticChainlink', chainId, ec)
   const onchain = await pub.readContract({ address: ecp, abi: proposalAbi('elasticChainlink'), functionName: 'getProposalHash', args: [ec as any] })
   ok(h === onchain, `local hash == getProposalHash (${h.slice(0, 10)}…)`)

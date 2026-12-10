@@ -136,7 +136,7 @@ Proposal(uint8 collateralCategory,address collateralAddress,uint256 collateralId
 | One-shot offer | `availableCreditLimit 0`, random nonce |
 | Offer reusable up to X | `availableCreditLimit X`, a fresh random `utilizedCreditId` (e.g. `keccak256(proposer, salt)`) |
 | "Either this or that" (e.g. USDC **or** USDT credit) | Same nonce, `availableCreditLimit 0` on both. Accepting one revokes the nonce. |
-| Shared budget across several multi-use offers | Same `utilizedCreditId` and the same `availableCreditLimit` on each |
+| Shared budget across several multi-use offers | Same `utilizedCreditId` and the same `availableCreditLimit` on each, **with the same credit token**: the counter adds raw base units per `(proposer, id)` and has no token key |
 | Private deal | `allowedAcceptor = counterparty` |
 | Fixed maturity date | `durationOrDate = unixTimestamp` (> 1e9) |
 | Zero-interest loan | `fixedInterestAmount 0`, `accruingInterestAPR 0` (allowed) |

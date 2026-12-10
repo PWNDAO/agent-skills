@@ -190,6 +190,7 @@ await wallet.writeContract({ address: PWN.revokedNonce, abi: revokedNonceAbi, fu
 
 | What | Call |
 |---|---|
+| Which loan contract | `PWNLOAN.loanContract(id)`. The LOAN token is shared with v1.2: act on the id through v1.3 only if this is `PWNSimpleLoan` ([protocol.md](protocol.md#loan-token-and-nonces-are-shared-across-versions)). |
 | Loan | `getLOAN(id)` → status, start, default, borrower, originalLender, loanOwner, apr, fixedInterest, credit{amount = principal}, collateral, originalSourceOfFunds, repaymentAmount |
 | Debt now | `loanRepaymentAmount(id)` (0 when status is 0) |
 | LOAN holder | `PWNLOAN.ownerOf(id)`. Reverts once the token is burned. |

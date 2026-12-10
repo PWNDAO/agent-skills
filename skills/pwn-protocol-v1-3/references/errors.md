@@ -29,7 +29,7 @@ Generated from the compiled v1.3 ABIs (`src/` and `lib/MultiToken` in `PWNDAO/pw
 | `0x8bff8a7a` | `IncompleteTransfer()` | The balance change did not match the amount: fee-on-transfer or rebasing token. |
 | `0xd0b75397` | `InsufficientCreditAmount(uint256 current, uint256 limit)` | Elastic/Chainlink: `creditAmount < minCreditAmount`. |
 | `0xfb8adc50` | `InterestAPROutOfBounds(uint256 current, uint256 limit)` | `accruingInterestAPR > 16e6`. |
-| `0x4aa6900e` | `IntermediaryDenominationsOutOfBounds(uint256 current, uint256 limit)` | More than 4 intermediary denominations. |
+| `0x4aa6900e` | `IntermediaryDenominationsOutOfBounds(uint256 current, uint256 limit)` | More than `MAX_INTERMEDIARY_DENOMINATIONS` intermediaries: 2 on Ethereum mainnet, 4 on the other chains. |
 | `0xe860e0dd` | `InvalidAuctionDuration(uint256 current, uint256 limit)` | Dutch: `auctionDuration < 60`. |
 | `0x3840fc01` | `InvalidCollateralStateFingerprint(bytes32 current, bytes32 proposed)` | The collateral NFT state changed since the proposal was made. |
 | `0xe12aeae7` | `InvalidComputerContract(address computer, address asset)` | Config admin only. |

@@ -37,7 +37,7 @@ Copy `skills/pwn-protocol-v1-3/` into your agent's skills folder, for example `~
 | Path | What it holds |
 |---|---|
 | `SKILL.md` | Contracts and addresses, units, safety rules, how to choose a proposal type, the publish, accept and manage workflows |
-| `references/` | Protocol rules and maths, every proposal type, signing, accept and manage recipes, Chainlink pricing, all 62 custom errors, SDK and API notes |
+| `references/` | Protocol rules and maths, every proposal type, signing, accept and manage recipes, Chainlink pricing, all 62 custom errors, PWN app terms and concepts, SDK and API notes, where the public docs are outdated |
 | `scripts/pwn-v1.3.ts` | A viem helper with no other dependencies: unit conversion, validated proposal builders, `checkProposal` (pre-accept checks plus a simulation), typed data, hashing, `proposalData` and `createLOAN` encoding, merkle helpers, ABIs with every custom error |
 | `scripts/pwn-cli.ts` | A command line over the helper for agents that don't write TypeScript: `build`, `check`, `decode-error`. It holds no keys. |
 | `scripts/rehearsal.ts`, `scripts/cast-flow.sh`, `scripts/cli-flow.sh` | End-to-end runs on an anvil mainnet fork: in viem, with Foundry only, and with the CLI plus Foundry. They are also worked examples. |
