@@ -1,7 +1,7 @@
 // PWN protocol v1.3 helpers for viem (TypeScript, no other dependencies).
 // Self-contained: copy into a project that has `viem@2` installed.
-// Every helper mirrors the Solidity in PWNDAO/pwn_protocol at tag v1.3 (VERSION "1.3"); outside mainnet the
-// Elastic Chainlink proposal comes from commit fd09886 (see MAX_INTERMEDIARY_DENOMINATIONS).
+// Every helper mirrors the Solidity in PWNDAO/pwn_protocol at tag v1.3.1 (VERSION "1.3"); on mainnet the Elastic
+// Chainlink proposal comes from the earlier tag v1.3 (see MAX_INTERMEDIARY_DENOMINATIONS).
 import {
   type Address,
   type Hex,
@@ -71,7 +71,7 @@ export const ELASTIC_CHAINLINK_PROPOSAL: Record<number, Address> = {
 }
 
 // MAX_INTERMEDIARY_DENOMINATIONS of each deployed Elastic Chainlink proposal, read on-chain 2026-12-10. Mainnet runs the
-// v1.3 tag (2); the other chains were deployed from fd09886, which raised it to 4.
+// v1.3 tag (2); the other chains run the v1.3.1 tag, which raised it to 4 (commit fd09886).
 export const MAX_INTERMEDIARY_DENOMINATIONS: Record<number, number> = {
   1: 2, 10: 4, 56: 4, 100: 4, 137: 4, 146: 4, 8453: 4, 42161: 4, 42220: 4, 59144: 4, 11155111: 4,
 }

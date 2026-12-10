@@ -18,7 +18,7 @@ if collDec < credDec: collateral /= 10^(credDec - collDec)
 
 ## Feed path
 
-- `feedIntermediaryDenominations` lists the hops between the credit asset and the collateral asset: `credit → d[0] → … → d[n-1] → collateral`. There are at most 4 intermediaries, so at most 5 feeds (`IntermediaryDenominationsOutOfBounds`). **Ethereum mainnet allows only 2** (3 feeds): its proposal was deployed from the `v1.3` tag, and the other chains from `fd09886`, which raised the limit. `MAX_INTERMEDIARY_DENOMINATIONS` in `scripts/pwn-v1.3.ts` has the limit per chain.
+- `feedIntermediaryDenominations` lists the hops between the credit asset and the collateral asset: `credit → d[0] → … → d[n-1] → collateral`. There are at most 4 intermediaries, so at most 5 feeds (`IntermediaryDenominationsOutOfBounds`). **Ethereum mainnet allows only 2** (3 feeds): its proposal was deployed from the `v1.3` tag, and the other chains' from `v1.3.1`, which raised the limit (commit `fd09886`). `MAX_INTERMEDIARY_DENOMINATIONS` in `scripts/pwn-v1.3.ts` has the limit per chain.
 - `feedInvertFlags` has length `n + 1`, otherwise `ChainlinkInvalidInputLenghts`. For hop `i`, from `a` to `b`:
   - `false` reads the feed `getFeed(a, b)`, meaning "price of a in b";
   - `true` reads `getFeed(b, a)` and inverts it.

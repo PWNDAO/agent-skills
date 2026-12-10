@@ -21,7 +21,7 @@ PWN is peer-to-peer lending with fixed terms. There are no pools, no interest-ra
   - mints an ERC-721 **LOAN token** to the lender.
 - The borrower repays the full debt before `defaultTimestamp` and gets the collateral back. Otherwise the LOAN holder claims the collateral.
 
-This skill covers **v1.3**: the [`v1.3` release](https://github.com/PWNDAO/pwn_protocol/tree/v1.3) of `PWNDAO/pwn_protocol`. Read v1.3 source at that tag, not on `master`, which moves on to later versions. One exception: outside Ethereum mainnet, `PWNSimpleLoanElasticChainlinkProposal` was deployed from the later commit [`fd09886`](https://github.com/PWNDAO/pwn_protocol/commit/fd09886), which raises `MAX_INTERMEDIARY_DENOMINATIONS` from 2 to 4. No other contract source changed after the tag.
+This skill covers **v1.3**: the [`v1.3.1` release](https://github.com/PWNDAO/pwn_protocol/tree/v1.3.1) of `PWNDAO/pwn_protocol`, its final v1.3 state. Read v1.3 source at that tag, not on `master`, which now holds v1.5. One exception: on Ethereum mainnet, `PWNSimpleLoanElasticChainlinkProposal` was deployed from the earlier [`v1.3` tag](https://github.com/PWNDAO/pwn_protocol/tree/v1.3), where `MAX_INTERMEDIARY_DENOMINATIONS` is 2 instead of 4. No other contract source differs between the two tags.
 
 **PWN v1.5** (`PWNLoan` at `0xc58791ec351349a82036aE712976109C10e34217` with the Installments product, and crowdsource lender vaults) is a different contract set: use the `pwn-protocol-v1-5` skill for it. Both versions share the LOAN token and `PWNRevokedNonce`; `PWNLOAN.loanContract(id)` tells which loan contract a LOAN id belongs to.
 
@@ -267,4 +267,4 @@ Full recipes, including Elastic Chainlink quoting, List merkle proofs, Dutch auc
 
 - [docs.pwn.xyz](https://docs.pwn.xyz): user guides for the PWN app (lending, borrowing, [strategies](https://docs.pwn.xyz/Guides/strategies), bundles). [references/app-concepts.md](references/app-concepts.md) maps its terms to v1.3 fields.
 - [dev-docs.pwn.xyz](https://dev-docs.pwn.xyz): developer docs, for example the [core deep dive](https://dev-docs.pwn.xyz/smart-contracts/core/deep-dive).
-- Both mix v1.2, v1.3 and v1.4 material. Where they disagree with this skill or with the [v1.3 source](https://github.com/PWNDAO/pwn_protocol/tree/v1.3), the source wins: see [references/sdk-api-docs.md](references/sdk-api-docs.md#docs-vs-v13).
+- Both mix v1.2, v1.3 and v1.4 material. Where they disagree with this skill or with the [v1.3 source](https://github.com/PWNDAO/pwn_protocol/tree/v1.3.1), the source wins: see [references/sdk-api-docs.md](references/sdk-api-docs.md#docs-vs-v13).
