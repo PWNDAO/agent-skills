@@ -1,6 +1,7 @@
 // PWN protocol v1.3 helpers for viem (TypeScript, no other dependencies).
 // Self-contained: copy into a project that has `viem@2` installed.
-// Every helper mirrors the Solidity in PWNDAO/pwn_protocol (branch master, VERSION "1.3").
+// Every helper mirrors the Solidity in PWNDAO/pwn_protocol at tag v1.3 (VERSION "1.3"); outside mainnet the
+// Elastic Chainlink proposal comes from commit fd09886 (see MAX_INTERMEDIARY_DENOMINATIONS).
 import {
   type Address,
   type Hex,
@@ -67,6 +68,12 @@ export const ELASTIC_CHAINLINK_PROPOSAL: Record<number, Address> = {
   42220: '0x53fb85416cAeEE7f4d142F88685e2094f6E9E985',
   59144: '0x8E9955B34606f601491c14d5cc8247F5E0477ff1',
   11155111: '0xC46170F43b97faE1A8B507d6fdDaFfBb7527D61B',
+}
+
+// MAX_INTERMEDIARY_DENOMINATIONS of each deployed Elastic Chainlink proposal, read on-chain 2026-12-10. Mainnet runs the
+// v1.3 tag (2); the other chains were deployed from fd09886, which raised it to 4.
+export const MAX_INTERMEDIARY_DENOMINATIONS: Record<number, number> = {
+  1: 2, 10: 4, 56: 4, 100: 4, 137: 4, 146: 4, 8453: 4, 42161: 4, 42220: 4, 59144: 4, 11155111: 4,
 }
 
 // Chainlink denomination pseudo-addresses used in `feedIntermediaryDenominations`.
@@ -651,7 +658,11 @@ export function buildElasticChainlinkProposal(i: ProposalInput & {
   const now = nowOf(o)
   const base = common('elasticChainlink', i, problems, now)
   if (o?.chainId !== undefined && !ELASTIC_CHAINLINK_PROPOSAL[o.chainId]) problems.push(`Elastic Chainlink proposal is not deployed on chain ${o.chainId}`)
-  if (i.feedIntermediaryDenominations.length > 4) problems.push('at most 4 feedIntermediaryDenominations (IntermediaryDenominationsOutOfBounds)')
+  const hops = i.feedIntermediaryDenominations.length
+  const maxHops = o?.chainId !== undefined ? MAX_INTERMEDIARY_DENOMINATIONS[o.chainId] : undefined
+  if (maxHops !== undefined && hops > maxHops) problems.push(`at most ${maxHops} feedIntermediaryDenominations on chain ${o!.chainId} (IntermediaryDenominationsOutOfBounds)`)
+  else if (maxHops === undefined && hops > 4) problems.push('at most 4 feedIntermediaryDenominations (IntermediaryDenominationsOutOfBounds)')
+  else if (maxHops === undefined && hops > 2) problems.push('more than 2 feedIntermediaryDenominations: pass { chainId }, because Ethereum mainnet allows only 2 (IntermediaryDenominationsOutOfBounds)')
   if (i.feedInvertFlags.length !== i.feedIntermediaryDenominations.length + 1) problems.push('feedInvertFlags must have one more entry than feedIntermediaryDenominations (ChainlinkInvalidInputLenghts)')
   if (i.loanToValue <= 0n) problems.push('loanToValue must be above 0 (4 decimals: 7000 = 70%)')
   if (i.minCreditAmount <= 0n) problems.push('minCreditAmount must be above 0 (MinCreditAmountNotSet)')

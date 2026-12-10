@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { zeroAddress } from 'viem'
-import { ELASTIC_CHAINLINK_PROPOSAL, PWN, V1_3_CHAINS } from '../skills/pwn-protocol-v1-3/scripts/pwn-v1.3.ts'
+import { ELASTIC_CHAINLINK_PROPOSAL, MAX_INTERMEDIARY_DENOMINATIONS, PWN, V1_3_CHAINS } from '../skills/pwn-protocol-v1-3/scripts/pwn-v1.3.ts'
 
 const SKILL = join(resolve(dirname(fileURLToPath(import.meta.url)), '..'), 'skills/pwn-protocol-v1-3')
 const deployments: Record<string, Record<string, string>> = JSON.parse(readFileSync(join(SKILL, 'assets/deployments.json'), 'utf8'))
@@ -40,6 +40,9 @@ for (const id of withLoan) {
   if (deployed(ec) ? !same(ELASTIC_CHAINLINK_PROPOSAL[id], ec) : ELASTIC_CHAINLINK_PROPOSAL[id] !== undefined)
     errors.push(`chain ${id}: ELASTIC_CHAINLINK_PROPOSAL is ${ELASTIC_CHAINLINK_PROPOSAL[id]}, deployments.json has ${ec}`)
 }
+const ecChains = Object.keys(ELASTIC_CHAINLINK_PROPOSAL).sort().join(',')
+if (Object.keys(MAX_INTERMEDIARY_DENOMINATIONS).sort().join(',') !== ecChains)
+  errors.push(`MAX_INTERMEDIARY_DENOMINATIONS covers chains ${Object.keys(MAX_INTERMEDIARY_DENOMINATIONS)}, ELASTIC_CHAINLINK_PROPOSAL ${ecChains}`)
 for (const id of Object.keys(ELASTIC_CHAINLINK_PROPOSAL).map(Number))
   if (!withLoan.includes(id)) errors.push(`ELASTIC_CHAINLINK_PROPOSAL lists chain ${id}, which has no loan contract`)
 

@@ -21,9 +21,9 @@ PWN is peer-to-peer lending with fixed terms. There are no pools, no interest-ra
   - mints an ERC-721 **LOAN token** to the lender.
 - The borrower repays the full debt before `defaultTimestamp` and gets the collateral back. Otherwise the LOAN holder claims the collateral.
 
-This skill covers **v1.3**, which is the `master` branch of `PWNDAO/pwn_protocol`.
+This skill covers **v1.3**: the [`v1.3` release](https://github.com/PWNDAO/pwn_protocol/tree/v1.3) of `PWNDAO/pwn_protocol`. Read v1.3 source at that tag, not on `master`, which moves on to later versions. One exception: outside Ethereum mainnet, `PWNSimpleLoanElasticChainlinkProposal` was deployed from the later commit [`fd09886`](https://github.com/PWNDAO/pwn_protocol/commit/fd09886), which raises `MAX_INTERMEDIARY_DENOMINATIONS` from 2 to 4. No other contract source changed after the tag.
 
-**Last verified:** 2026-12-04, against `master` at `4f6c851`, by running `scripts/rehearsal.ts` on an Ethereum mainnet fork and reading mainnet state. The feeds and pool adapters that the references list "when last verified" are a snapshot from that check: confirm them on-chain before relying on them. To refresh the skill, copy `deployments/protocol/v1.3.json` from `PWNDAO/pwn_protocol` over `assets/deployments.json`, rerun the rehearsal and update this line. Check that `PWNSimpleLoan.VERSION()` returns `"1.3"`.
+**Last verified:** 2026-12-04, by running `scripts/rehearsal.ts` on an Ethereum mainnet fork and reading mainnet state; on 2026-12-10, `MAX_INTERMEDIARY_DENOMINATIONS` was read on every chain with an Elastic Chainlink proposal. The feeds and pool adapters that the references list "when last verified" are a snapshot from that check: confirm them on-chain before relying on them. To refresh the skill, copy `deployments/protocol/v1.3.json` from `PWNDAO/pwn_protocol` (default branch: that file lists only v1.3 deployments) over `assets/deployments.json`, rerun the rehearsal and update this line. Check that `PWNSimpleLoan.VERSION()` returns `"1.3"`.
 
 The public docs (dev-docs.pwn.xyz) mix in v1.2 material (permits) and v1.4 material (`acceptorController`). Where they disagree with this skill or the Solidity source, the source wins. See [references/sdk-api-docs.md](references/sdk-api-docs.md#docs-vs-v13).
 
@@ -84,6 +84,7 @@ Don't convert units by hand. `scripts/pwn-v1.3.ts` has helpers that throw instea
    - **Authorizing a deal covers the exact approval it needs.** When the human has authorized publishing a proposal or accepting one, send the `approve` to `PWNSimpleLoan` for exactly what that deal draws without asking again. Without it, the authorized deal cannot happen. An approval beyond that needs its own confirmation: unlimited, larger than the deal, or for another asset.
 2. **Rehearse on a fork first:** `anvil --fork-url $RPC`, then run your flow against `http://127.0.0.1:8545`. Before any real accept, `eth_call`/simulate the `createLOAN`.
 3. **Verify addresses** against [assets/deployments.json](assets/deployments.json) or on-chain (`VERSION()`, and `PWNHub.hasTag(addr, keccak256("PWN_LOAN_PROPOSAL"))`). Never trust a `loanContract` or `proposalContract` address taken from someone else's proposal data.
+   - **Identify tokens by address, never by symbol.** The contracts accept any token, a fake token can call itself USDC, and the summaries print each token's own symbol. Check the address against the issuer or a token list; the PWN app's verified badge is an off-chain filter.
 4. **Approve only what the action needs.** An open offer stays fillable as long as your allowance and balance cover it. With an unlimited approval, a forgotten multi-use or never-revoked offer can lend out far more than intended.
 5. **Never put private keys on command lines** (`cast --private-key` shows up in `ps`). Use a keystore (`--account`), a hardware wallet, or wallet tooling. Use fresh keys on forks only.
 6. **Before signing an off-chain proposal, check `getCode(proposer)`.** If the proposer has code, which includes **EIP-7702-delegated EOAs**, PWN verifies the signature through EIP-1271 `isValidSignature` and not ECDSA. A plain ECDSA signature then fails with `InvalidSignature` unless the delegate accepts it. For contract accounts, prefer the on-chain `makeProposal`.
@@ -198,6 +199,7 @@ Full recipes, including Elastic Chainlink quoting, List merkle proofs, Dutch auc
 
 ## Gotchas
 
+- **The LOAN token and `PWNRevokedNonce` are shared with v1.2.** A LOAN id can belong to an older loan contract. Check `PWNLOAN.loanContract(id)` is `PWNSimpleLoan` before you read or act on it: for other ids, v1.3's `getLOAN` returns status 0 and `claimLOAN` reverts with `NonExistingLoan`. Nonce revocations apply to every loan contract that uses the registry.
 - **Offer + zero `proposerSpecHash`** ⇒ the offer can never be accepted. Requests ignore the field.
 - Proposals are checked against the proposer's **current** nonce space. After `revokeNonceSpace()`, sign new proposals with the new space.
 - Proposals that share a nonce form an exclusive group: a single-use acceptance revokes the nonce and so kills the siblings. Multi-use (`availableCreditLimit > 0`) acceptances **do not** revoke the nonce.
@@ -205,7 +207,7 @@ Full recipes, including Elastic Chainlink quoting, List merkle proofs, Dutch auc
 - `AcceptorIsProposer`: you cannot accept your own proposal, even from a fork test account.
 - **Elastic and Elastic Chainlink revert with `MinCreditAmountNotSet` if `minCreditAmount == 0`.**
 - **Elastic Chainlink:**
-  - `feedInvertFlags.length == feedIntermediaryDenominations.length + 1`, and at most 4 intermediaries.
+  - `feedInvertFlags.length == feedIntermediaryDenominations.length + 1`, and at most 4 intermediaries, but **at most 2 on Ethereum mainnet**. Pass `{ chainId }` to the builder: it applies the chain's limit (`MAX_INTERMEDIARY_DENOMINATIONS`).
   - Feeds older than 1 day revert. On L2s the sequencer must have been up for more than 10 minutes.
   - Only pairs registered in **PWN's own feed registry** (`0x8D5e90706E52a52853dA9A14fA1c63889a412851`, `getFeed(base, quote)`) work, not every Chainlink feed.
   - Collateral is computed **at acceptance** from live prices.
@@ -215,6 +217,8 @@ Full recipes, including Elastic Chainlink quoting, List merkle proofs, Dutch auc
   - The proposal has no `expiration` field: it expires at `auctionStart + auctionDuration + 1 min`.
   - The amount steps once per minute, and the acceptor's `[intended, intended ± slippage]` window must contain it at execution.
   - Accepting a **request** with `slippage > intendedCreditAmount` reverts with an arithmetic underflow (panic 0x11), not `InvalidCreditAmount`. Keep `slippage ≤ intendedCreditAmount`; `dutchAuctionValues` does.
+- **A List offer on the TokenBundler with root `0x0` accepts any bundle**, including bundles of worthless tokens. Whitelist specific bundle ids and read their contents with `tokensInBundle(id)`. See [references/app-concepts.md](references/app-concepts.md#bundles-tokenbundler).
+- **`utilizedCreditId` has no token key.** `PWNUtilizedCredit` adds raw base units per `(proposer, id)`. Share an id only between offers with the same credit token: across USDC (6 decimals) and DAI (18), the limit is meaningless.
 - **List merkle leaf** = `keccak256(abi.encodePacked(uint256 id))`, a single hash with sorted-pair tree hashing. The leaf format differs from OpenZeppelin `StandardMerkleTree`, which uses a double-hashed `abi.encode` leaf.
 - **Multiproposal** EIP-712 domain is `{ name: "PWNMultiproposal" }` only, with no version, chainId or verifyingContract. Its leaves are full proposal hashes. One signature can cover proposals on different chains and proposal contracts.
 - Fee-on-transfer and rebasing tokens fail vault balance checks (`IncompleteTransfer`). USDT-style tokens that return no bool work.
@@ -254,4 +258,11 @@ Full recipes, including Elastic Chainlink quoting, List merkle proofs, Dutch auc
 - [references/accept-and-manage.md](references/accept-and-manage.md): pre-accept checklist and code for accept, repay, claim, extend, refinance, revoke and reading loans.
 - [references/chainlink.md](references/chainlink.md): feed paths, denominations, registry, staleness and quoting.
 - [references/errors.md](references/errors.md): every custom error with its selector, cause and fix.
+- [references/app-concepts.md](references/app-concepts.md): PWN app and docs terms mapped to v1.3 fields (Fixed APR, LTV, borrowing offer, multi-asset commitment…), strategies and curators, Pool Hooks, bundles, token verification.
 - [references/sdk-api-docs.md](references/sdk-api-docs.md): the PWNDAO `pwn-sdks` (what works for v1.3, which packages need wagmi, when to use it instead of the helper, its subgraph), the PWN backend API, and where the public docs are outdated.
+
+## Further reading
+
+- [docs.pwn.xyz](https://docs.pwn.xyz): user guides for the PWN app (lending, borrowing, [strategies](https://docs.pwn.xyz/Guides/strategies), bundles). [references/app-concepts.md](references/app-concepts.md) maps its terms to v1.3 fields.
+- [dev-docs.pwn.xyz](https://dev-docs.pwn.xyz): developer docs, for example the [core deep dive](https://dev-docs.pwn.xyz/smart-contracts/core/deep-dive).
+- Both mix v1.2, v1.3 and v1.4 material. Where they disagree with this skill or with the [v1.3 source](https://github.com/PWNDAO/pwn_protocol/tree/v1.3), the source wins: see [references/sdk-api-docs.md](references/sdk-api-docs.md#docs-vs-v13).

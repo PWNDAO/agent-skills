@@ -1,6 +1,6 @@
 # PWN v1.3 protocol mechanics
 
-Source of truth: `src/loan/terms/simple/loan/PWNSimpleLoan.sol`, `src/loan/terms/simple/proposal/*.sol`, `src/loan/vault/PWNVault.sol` in `PWNDAO/pwn_protocol` (branch `master`).
+Source of truth: `src/loan/terms/simple/loan/PWNSimpleLoan.sol`, `src/loan/terms/simple/proposal/*.sol`, `src/loan/vault/PWNVault.sol` in `PWNDAO/pwn_protocol` at the [`v1.3` tag](https://github.com/PWNDAO/pwn_protocol/tree/v1.3), not `master`, which moves on to later versions.
 
 ## Architecture
 
@@ -75,6 +75,14 @@ Source of truth: `src/loan/terms/simple/loan/PWNSimpleLoan.sol`, `src/loan/terms
 | 2 | running, `now < defaultTimestamp` | repay, extend, refinance |
 | 3 | repaid, the credit waits in the vault for the LOAN holder | `claimLOAN` |
 | 4 | defaulted: stored status 2 and `now >= defaultTimestamp`. This value is computed, not stored | `claimLOAN` (collateral to the LOAN holder), extend |
+
+## LOAN token and nonces are shared across versions
+
+`PWNLOAN` (`0x4440…`) and `PWNRevokedNonce` (`0x9722…`) have the same addresses in the v1.2 and v1.3 deployments. Every loan contract tagged `PWN_ACTIVE_LOAN` mints LOAN tokens from the same id sequence.
+
+- `PWNLOAN.loanContract(id)` records which loan contract minted the id; `tokenURI` and the state fingerprint are routed through it.
+- v1.3's `PWNSimpleLoan` knows only its own loans. For another contract's id, `getLOAN` returns status 0 and `claimLOAN`, `repayLOAN` and `extendLOAN` revert with `NonExistingLoan`. Check `loanContract(id)` first, and use that contract (with its own version's ABI) for older loans.
+- Nonce spaces and revoked nonces live in the shared registry, so `revokeNonceSpace()` and `revokeNonce` apply to proposals of every version that uses it.
 
 ## Interest
 
@@ -185,7 +193,7 @@ A lender can keep their credit earning yield and have it withdrawn only when a l
 | `PWNConfig.MAX_FEE` | 1000 bps (10%) |
 | Elastic `CREDIT_PER_COLLATERAL_UNIT_DENOMINATOR` | 1e38 |
 | Chainlink `LOAN_TO_VALUE_DENOMINATOR` | 1e4 |
-| `MAX_INTERMEDIARY_DENOMINATIONS` | 4 |
+| `MAX_INTERMEDIARY_DENOMINATIONS` | 2 on Ethereum mainnet (`v1.3` tag); 4 on the other chains (deployed from `fd09886`) |
 | `MAX_CHAINLINK_FEED_PRICE_AGE` | 1 day |
 | `L2_GRACE_PERIOD` | 10 minutes |
 
@@ -201,4 +209,4 @@ A lender can keep their credit earning yield and have it withdrawn only when a l
 - **Collateral** can be any category. To post an NFT, approve it to `PWNSimpleLoan`: `approve(loan, id)` or `setApprovalForAll`.
 - The vault pulls ERC-721 with `transferFrom` and returns it with `safeTransferFrom`, so a contract borrower or lender must implement `onERC721Received`.
 - The vault rejects tokens sent to it directly (`UnsupportedTransferFunction`).
-- Bundles: PWN's TokenBundler wraps many assets into one ERC-1155 that can serve as collateral.
+- Bundles: PWN's TokenBundler wraps many assets into one ERC-1155 that can serve as collateral (category 2, `id` = bundle id, amount 1). See [app-concepts.md](app-concepts.md#bundles-tokenbundler).

@@ -86,8 +86,9 @@ The PWN app and the SDK use `https://api.pwn.xyz`. It is unauthenticated for rea
 
 ## Docs vs v1.3
 
-- docs.pwn.xyz (user docs) and dev-docs.pwn.xyz (developer docs) are Docusaurus sites. Their sources are in `PWNDAO/pwndao-docs` and `PWNDAO/pwndao-dev-docs`.
-- They are useful for concepts, but they **mix protocol versions**. Prefer the Solidity source in `PWNDAO/pwn_protocol` (branch `master`) and this skill when they disagree.
+- [docs.pwn.xyz](https://docs.pwn.xyz) (user docs) and [dev-docs.pwn.xyz](https://dev-docs.pwn.xyz) (developer docs) are Docusaurus sites. Their sources are in `PWNDAO/pwndao-docs` and `PWNDAO/pwndao-dev-docs`.
+- They are useful for concepts, but they **mix protocol versions**. Prefer the Solidity source in `PWNDAO/pwn_protocol` at the [`v1.3` tag](https://github.com/PWNDAO/pwn_protocol/tree/v1.3) and this skill when they disagree.
+- The user docs' app terms are mapped to v1.3 fields in [app-concepts.md](app-concepts.md).
 
 | Docs say | v1.3 reality |
 |---|---|
@@ -96,7 +97,11 @@ The PWN app and the SDK use `https://api.pwn.xyz`. It is unauthenticated for rea
 | Elastic uses `minCollateralAmount` / `MinCollateralAmountNotSet` | `minCreditAmount` / `MinCreditAmountNotSet`, plus `ZeroCreditPerCollateralUnit` |
 | Proposal struct tables (missing `utilizedCreditId`, etc.) | Use the typehash strings in [proposal-types.md](proposal-types.md) |
 | No EIP-712 domain names or versions given | See [proposal-types.md](proposal-types.md). The versions differ per contract. |
-| "Max 2 intermediary denominations" (code comment) | `MAX_INTERMEDIARY_DENOMINATIONS = 4` |
+| "Max 2 intermediary denominations" (code comment) | 2 on Ethereum mainnet (deployed from the `v1.3` tag), 4 on the other chains (deployed from `fd09886`) |
+| The lender extends a loan, at most "90 days into the future" | One side (borrower or LOAN holder) signs or makes an extension proposal and the **other** calls `extendLOAN`. Each extension adds 1–90 days to `defaultTimestamp`, with optional compensation from the borrower. |
+| "Fungible Proposal" page and `PWNSimpleLoanFungibleProposal` ABI | That is the v1.2 contract (`0x0618…`). v1.3 uses `PWNSimpleLoanElasticProposal` v1.1. |
+| "Oracle-less" | True once a loan runs: nothing liquidates on price. Elastic Chainlink reads Chainlink once, at acceptance, to size the collateral. |
+| "Immutable" | The loan and proposal contracts are not proxies, but `PWNConfig` is an upgradeable proxy: fee, fee collector, pool adapters and metadata are governable. Running loans keep their terms. |
 | `durationOrDate >= block.timestamp` | strictly `>` |
 | Chains list includes Cronos | The v1.3 README lists 14 chains without Cronos (chain 25 has a partial deployment and no Chainlink) |
 | FAQ: "no fees" | `PWNConfig.fee()` is live and governable (max 10%). Always read it. |
