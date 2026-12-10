@@ -72,7 +72,7 @@ RPC=http://127.0.0.1:8545 npm run cast-flow:v1.5
 RPC=http://127.0.0.1:8545 npm run cli-flow:v1.5
 ```
 
-Restart anvil between runs: the rehearsals move the fork's clock, so Chainlink prices go stale. The v1.5 rehearsal deploys a fresh crowdsource vault when `VAULT_ARTIFACT` points to its forge artifact (`forge build` in `PWNDAO/pwn_protocol` on the `v1.5` branch), and reads the live vault's history when `ARCHIVE_RPC` serves historical state and logs; it skips those parts otherwise.
+Restart anvil between runs: the rehearsals move the fork's clock, so Chainlink prices go stale. The v1.5 rehearsal deploys a fresh crowdsource vault when `VAULT_ARTIFACT` points to its forge artifact (`forge build` in `PWNDAO/pwn_protocol` at the `v1.5` tag), and reads the live vault's history when `ARCHIVE_RPC` serves historical state and logs; it skips those parts otherwise.
 
 [`evals/`](evals/README.md) tests the skill with real agents (Claude Code and Codex). The agents are given realistic tasks on a fork, such as signing an offer, accepting or refusing a proposal, or repaying. Each run is graded from chain state, the files the agent wrote and its transcript. Run it after changing `SKILL.md`:
 

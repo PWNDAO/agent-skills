@@ -1,6 +1,6 @@
 # Products and hooks in the source but not deployed
 
-The `v1.5` branch of `PWNDAO/pwn_protocol` contains more products and hooks than are deployed. **When last verified, every address below was empty in `assets/deployments.json` on both chains.** Before using any of them, check `deployments.json` (refresh it from the repo) and the hub tag `PWN_LOAN_PROPOSAL` for products. If one gets deployed, the helper's Installments-only functions do not apply: build its proposal from the source and use `PWNLoan.hashProposal(product, data)` for the hash. The rest of v1.5 (create, specs, signing, multiproposals, repay, claim, statuses) works the same for every product.
+The `v1.5` tag of `PWNDAO/pwn_protocol` contains more products and hooks than are deployed. **When last verified, every address below was empty in `assets/deployments.json` on both chains.** Before using any of them, check `deployments.json` (refresh it from the repo) and the hub tag `PWN_LOAN_PROPOSAL` for products. If one gets deployed, the helper's Installments-only functions do not apply: build its proposal from the source and use `PWNLoan.hashProposal(product, data)` for the hash. The rest of v1.5 (create, specs, signing, multiproposals, repay, claim, statuses) works the same for every product.
 
 All products use 4-decimal LTV and APR, `MIN_DURATION` 10 minutes, at most 4 Chainlink intermediaries, and the domain quirk in [signing.md](signing.md).
 

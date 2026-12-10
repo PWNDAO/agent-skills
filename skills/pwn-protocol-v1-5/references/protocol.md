@@ -1,6 +1,6 @@
 # PWN v1.5 protocol
 
-Source: `src/core/loan/` (`PWNLoan`, `PWNProposalManager`, `PWNVault`) and `src/core/product/IPWNProduct.sol` on the `v1.5` branch of `PWNDAO/pwn_protocol`.
+Source: `src/core/loan/` (`PWNLoan`, `PWNProposalManager`, `PWNVault`) and `src/core/product/IPWNProduct.sol` at the `v1.5` tag of `PWNDAO/pwn_protocol`.
 
 ## Architecture
 
