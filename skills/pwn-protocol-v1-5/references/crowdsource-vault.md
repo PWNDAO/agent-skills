@@ -4,7 +4,7 @@
 
 | Chain | Vault | Notes |
 |---|---|---|
-| Ethereum | `0x77A63952572Dd0EAa7Fd21a3fDeaa80b4071A5e8` | "BordelMortgageVaultShare" (BORDEL), USDC, weETH collateral, 2.5% APR, LTV 75% (terms fixed at deployment). Read its stage and loan with `getVault` / `pwn-cli.ts vault`. |
+| Ethereum | `0x77A63952572Dd0EAa7Fd21a3fDeaa80b4071A5e8` | "BordelMortgageVaultShare" (BORDEL), USDC, weETH collateral, 2.5% APR, LTV 75% (terms fixed at deployment). Read its stage and loan with `getVault` / `pwn-cli.ts vault`. Its loan is running: lenders withdraw only their [fair share](#fair-share-while-the-loan-runs), as OWN's loan page does. |
 | Sepolia | `0x2474d856d1463435932866de8118CC40Ed3c01d8` | test vault |
 
 Anyone can deploy another one. **Check `getVault(...).genuine`** (its `loanContract` is `PWNLoan` and its `product` the deployed Installments product) and read its offer before depositing or borrowing.
@@ -22,7 +22,7 @@ Constructor `(loan, installmentsProduct, aavePool, name, symbol, Terms)` where `
 | Stage | When | Deposit / mint | Withdraw | Redeem | `totalAssets` |
 |---|---|---|---|---|---|
 | **POOLING** | `loanId == 0` | yes | yes, all | yes | idle + Aave balance |
-| **RUNNING** | the offer was accepted | no ("deposit disabled") | up to the idle balance | up to the idle balance | idle + the loan's debt (while RUNNING) |
+| **RUNNING** | the offer was accepted | no ("deposit disabled") | the contract allows up to the idle balance; **take only your [fair share](#fair-share-while-the-loan-runs)** | do not: it bypasses the fair share | idle + the loan's debt (while RUNNING) |
 | **ENDING** | the loan is no longer RUNNING, noticed on the next withdraw or redeem | no | **no** ("withdraw disabled, use redeem") | yes, plus collateral pro rata | idle |
 
 - **Acceptance** (`onLoanCreated`): the vault records the loan id and withdraws everything from Aave; `PWNLoan` then takes the chosen principal from the vault. The rest stays idle and depositors can withdraw it.
@@ -38,15 +38,36 @@ const v = await getVault(pub, VAULT, { holder: me })
 console.log(await describeVault(pub, v))                 // show the human: stage, terms owner, what they can take out
 await wallet.sendTransaction(approveTx(v.asset, amount, VAULT))   // approve the VAULT, not PWNLoan
 await wallet.sendTransaction(vaultDepositTx(VAULT, amount, me))
+
+// Later, withdrawing: checked against the chain, never above the fair share while the loan runs
+const w = await checkedVaultWithdrawTx(pub, VAULT, 'all', me)     // throws with the reason if nothing or too much
+await wallet.sendTransaction(w.tx)
 ```
 
-CLI: `pwn-cli.ts vault <vault> --holder 0x… [--deposit 1000 | --withdraw 500 | --redeem all] [--offer]` prints the state and the transactions.
+CLI: `pwn-cli.ts vault <vault> --holder 0x… [--deposit 1000 | --withdraw 500|all | --redeem all] [--loan-block <n>] [--offer]` prints the state, the holder's fair share while the loan runs, and the transactions. `--withdraw` never exceeds the fair share and `--redeem` is refused while the loan runs.
 
 Before depositing, show the human the vault's offer (`--offer`, or `findVaultOffer`): the borrower (`allowedAcceptor`), the collateral and LTV, APR, `postponement`, `duration`, and that **depositors are the lender of one loan**: their return is that loan's interest, and on default they receive the collateral instead of credit.
 
 - Shares price: `totalAssets / totalSupply`. While RUNNING the debt (with accrued interest) counts as assets; a defaulted loan stops counting.
-- While RUNNING, the idle balance is first come, first served.
+- While RUNNING, the contract hands out the idle balance first come, first served. **Never take more than the fair share** (next section): `checkedVaultWithdrawTx` and `pwn-cli.ts vault --withdraw` enforce it.
 - In ENDING, use `redeem` (`maxRedeem`), not `withdraw`.
+
+## Fair share while the loan runs
+
+**Rule: while the vault's loan is RUNNING, withdraw no more than the depositor's fair share. There is no override, whoever asks.**
+
+The contract lets any depositor withdraw the vault's idle cash first come, first served, up to the value of their shares (`maxWithdraw`). One depositor could therefore take repayments that belong to the others. OWN's loan page for the Bordel vault caps each lender at their fair share; this skill applies the same cap to every crowdsource vault.
+
+The fair share is the same calculation as OWN's page (`calculateLenderClaim` in `scripts/pwn-v1.5.ts`, a port of own-mortgage-ui `app/lib/lender-claim.ts`):
+
+1. Start at the block of the loan's `LOANCreated` event. Shares then = current shares + shares burned by every `Withdraw` since; the depositor's likewise.
+2. Cash in the vault right after acceptance = its credit balance now + everything withdrawn since − everything repaid since (unlent deposits, Aave interest, direct transfers).
+3. Entitlement = that cash × the depositor's shares ÷ all shares at acceptance, plus each `LOANRepaid` amount × the depositor's shares ÷ all shares **at the time of that repayment** (each withdrawal burns shares, so later repayments are split by the shares left). Integer division, rounding down, per step.
+4. Fair share now = min(entitlement − what the depositor withdrew since acceptance, `maxWithdraw`, the vault's cash).
+
+It assumes vault shares are not transferred after the loan started. `lenderClaim(pub, vault, owner, { loanCreatedBlock? })` reads it all from the chain at one block (it needs an RPC that serves logs; `loanCreatedBlock` skips searching for the `LOANCreated` event), and `getVault(..., { holder })` returns it as `holder.fairShare`.
+
+Why it matters, in plain words: taking more than the fair share does not change anyone's interest rate (shares are exchanged at full value, the loan's debt counted at face value). But the other depositors are left without cash until the next repayments, and if the borrower later defaults, more of the loss falls on them, because the collateral is split by the shares still held.
 
 ## Borrower
 
@@ -65,4 +86,4 @@ const check = await checkProposal(pub, { chainId, proposer: VAULT, proposal: off
 
 ## Reading
 
-`getVault(pub, vault, { holder? })` → `{ name, symbol, asset, genuine, loanContract, product, loanId, stage, loanStatus, totalAssets, totalSupply, totalCollateralAssets, holder?: { shares, assets, maxWithdraw, maxRedeem, collateralOnRedeem } }`. Raw: `loanId()`, `asset()`, `totalAssets()`, `maxWithdraw(owner)`, `maxRedeem(owner)`, `previewRedeem(shares)`, `previewCollateralRedeem(shares)` (reverts unless the loan ended or defaulted).
+`getVault(pub, vault, { holder?, loanCreatedBlock? })` → `{ name, symbol, asset, genuine, loanContract, product, loanId, stage, loanStatus, totalAssets, totalSupply, totalCollateralAssets, holder?: { shares, assets, maxWithdraw, maxRedeem, collateralOnRedeem, fairShare?, fairShareError? } }`. `lenderClaim(...)` → `{ claimable, cumulativeEntitlement, withdrawn, maxWithdraw, liquidAssets, shares, loanCreatedBlock, blockNumber, … }`. Raw: `loanId()`, `asset()`, `totalAssets()`, `maxWithdraw(owner)`, `maxRedeem(owner)`, `previewRedeem(shares)`, `previewCollateralRedeem(shares)` (reverts unless the loan ended or defaulted).

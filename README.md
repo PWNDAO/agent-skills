@@ -6,7 +6,7 @@
 
 | Skill | Use it to |
 |---|---|
-| [`pwn-protocol-v1-5`](skills/pwn-protocol-v1-5/SKILL.md) | Work with PWN v1.5 (`PWNLoan` and products) on Ethereum and Sepolia: build, publish on-chain or sign Installments loan offers and requests; find, check and accept them; quote Chainlink collateral; track the declining debt limit, the date a loan defaults and the minimum repayment that keeps it safe; repay partially or fully, claim, liquidate, revoke; deposit into, withdraw from and redeem crowdsource lender vaults; decode reverts. Explain products, hooks, specs, the proposal hashing quirk and the loan statuses. |
+| [`pwn-protocol-v1-5`](skills/pwn-protocol-v1-5/SKILL.md) | Work with PWN v1.5 (`PWNLoan` and products) on Ethereum and Sepolia: build, publish on-chain or sign Installments loan offers and requests; find, check and accept them; quote Chainlink collateral; track the declining debt limit, the date a loan defaults and the minimum repayment that keeps it safe; repay partially or fully, claim, liquidate, revoke; deposit into, withdraw from (never more than a lender's fair share while the loan runs) and redeem crowdsource lender vaults; decode reverts. Explain products, hooks, specs, the proposal hashing quirk and the loan statuses. |
 | [`pwn-protocol-v1-3`](skills/pwn-protocol-v1-3/SKILL.md) | Work with the live PWN v1.3 contracts on Ethereum and 13 other EVM chains: create, sign (EIP-712 or multiproposal) or publish loan offers and requests; find, check and accept proposals; compute collateral, interest and repayment; repay, claim, extend, refinance or revoke loans; decode reverts. Explain how v1.3 works: the loan lifecycle, proposal types, interest, fee and refinancing rules, and custom errors. |
 
 ## Install
@@ -72,7 +72,7 @@ RPC=http://127.0.0.1:8545 npm run cast-flow:v1.5
 RPC=http://127.0.0.1:8545 npm run cli-flow:v1.5
 ```
 
-Restart anvil between runs: the rehearsals move the fork's clock, so Chainlink prices go stale. The v1.5 rehearsal deploys a fresh crowdsource vault when `VAULT_ARTIFACT` points to its forge artifact (`forge build` in `PWNDAO/pwn_protocol` at the `v1.5` tag), and reads the live vault's history when `ARCHIVE_RPC` serves historical state and logs; it skips those parts otherwise.
+Restart anvil between runs: the rehearsals move the fork's clock, so Chainlink prices go stale. The v1.5 rehearsal deploys a fresh crowdsource vault when `VAULT_ARTIFACT` points to its forge artifact (`forge build` in `PWNDAO/pwn_protocol` at the `v1.5` tag) and checks the depositors' fair shares in it, and reads the live vault's history when `ARCHIVE_RPC` serves historical state and logs, including a real lender's fair share against an independent computation; it skips those parts otherwise.
 
 [`evals/`](evals/README.md) tests the skill with real agents (Claude Code and Codex). The agents are given realistic tasks on a fork, such as signing an offer, accepting or refusing a proposal, or repaying. Each run is graded from chain state, the files the agent wrote and its transcript. Run it after changing `SKILL.md`:
 

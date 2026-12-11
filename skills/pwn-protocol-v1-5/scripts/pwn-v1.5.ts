@@ -637,9 +637,12 @@ export const crowdsourceVaultAbi = [...parseAbi([
   'function previewDeposit(uint256 assets) view returns (uint256)',
   'function previewRedeem(uint256 shares) view returns (uint256)',
   'function previewCollateralRedeem(uint256 shares) view returns (uint256)',
+  'function convertToAssets(uint256 shares) view returns (uint256)',
   'function deposit(uint256 assets, address receiver) returns (uint256 shares)',
   'function withdraw(uint256 assets, address receiver, address owner) returns (uint256 shares)',
   'function redeem(uint256 shares, address receiver, address owner) returns (uint256 assets)',
+  'event Deposit(address indexed sender, address indexed owner, uint256 assets, uint256 shares)',
+  'event Withdraw(address indexed sender, address indexed receiver, address indexed owner, uint256 assets, uint256 shares)',
 ]), ...pwnErrorsAbi]
 
 export const revokedNonceAbi = [...parseAbi([
@@ -1122,15 +1125,26 @@ export type VaultInfo = {
   totalAssets: bigint // idle + supplied to Aave (pooling) or + the loan's debt (running)
   totalSupply: bigint // shares
   totalCollateralAssets: bigint // collateral held, or the defaulted loan's collateral
-  holder?: { address: Address; shares: bigint; assets: bigint; maxWithdraw: bigint; maxRedeem: bigint; collateralOnRedeem?: bigint }
+  holder?: {
+    address: Address
+    shares: bigint
+    assets: bigint
+    maxWithdraw: bigint // what the CONTRACT lets them withdraw now: first come, first served while RUNNING
+    maxRedeem: bigint
+    collateralOnRedeem?: bigint
+    fairShare?: LenderClaim // RUNNING only: what they may withdraw now (never more than fairShare.claimable)
+    fairShareError?: string // RUNNING only, when the fair share could not be read (logs unavailable): withdraw nothing then
+  }
 }
 
 /**
  * Reads a crowdsource vault. The stage follows the contract: POOLING until its offer is accepted; RUNNING while the loan runs;
  * ENDING once the loan is repaid or defaulted (the vault switches on its next withdraw or redeem, which also liquidates a
  * defaulted loan). Pass `holder` for their shares, what they can take out now and the collateral a full redeem would pay.
+ * While RUNNING it also reads the holder's fair share (`lenderClaim`), which scans the loan's events: pass `loanCreatedBlock`
+ * (the block of the loan's LOANCreated event) to skip searching for it.
  */
-export async function getVault(pub: PublicClient, vault: Address, o: { chainId?: number; holder?: Address } = {}): Promise<VaultInfo> {
+export async function getVault(pub: PublicClient, vault: Address, o: { chainId?: number; holder?: Address; loanCreatedBlock?: bigint } = {}): Promise<VaultInfo> {
   const read = (functionName: string, args: unknown[] = []): Promise<any> => pub.readContract({ address: vault, abi: crowdsourceVaultAbi, functionName: functionName as any, args: args as any })
   const [name, symbol, asset, loanContract, product, loanId, totalAssets, totalSupply, totalCollateralAssets] = await Promise.all(
     ['name', 'symbol', 'asset', 'loanContract', 'product', 'loanId', 'totalAssets', 'totalSupply', 'totalCollateralAssets'].map((f) => read(f)))
@@ -1149,6 +1163,13 @@ export async function getVault(pub: PublicClient, vault: Address, o: { chainId?:
     let collateralOnRedeem: bigint | undefined
     if (stage !== 'POOLING' && loanStatus !== LoanStatus.RUNNING) collateralOnRedeem = await read('previewCollateralRedeem', [shares]).catch(() => undefined)
     info.holder = { address: getAddress(o.holder), shares, assets, maxWithdraw, maxRedeem, collateralOnRedeem }
+    if (stage === 'RUNNING') {
+      try {
+        info.holder.fairShare = await lenderClaim(pub, vault, o.holder, { chainId, loanCreatedBlock: o.loanCreatedBlock })
+      } catch (e) {
+        info.holder.fairShareError = e instanceof BaseError ? e.shortMessage : (e as Error).message
+      }
+    }
   }
   return info
 }
@@ -1178,12 +1199,167 @@ export async function findVaultOffer(pub: PublicClient, chainId: number, vault: 
 /** Deposit `assets` of the vault's credit token (POOLING only). Approve the VAULT first: approveTx(asset, assets, vault). */
 export const vaultDepositTx = (vault: Address, assets: bigint, receiver: Address): Tx =>
   tx(vault, encodeFunctionData({ abi: crowdsourceVaultAbi, functionName: 'deposit', args: [assets, receiver] }), `deposit ${assets} base units into the vault`)
-/** Withdraw `assets` (POOLING; RUNNING up to the idle liquidity; disabled once ENDING: redeem instead). */
+/**
+ * Raw `withdraw(assets)` encoder: it checks nothing. The contract allows POOLING withdrawals in full, RUNNING ones up to the
+ * idle liquidity (first come, first served) and none once ENDING. **For a real withdrawal use `checkedVaultWithdrawTx`**, which
+ * caps a RUNNING vault at the holder's fair share.
+ */
 export const vaultWithdrawTx = (vault: Address, assets: bigint, owner: Address): Tx =>
   tx(vault, encodeFunctionData({ abi: crowdsourceVaultAbi, functionName: 'withdraw', args: [assets, owner, owner] }), `withdraw ${assets} base units from the vault`)
-/** Redeem `shares` for credit tokens and, after a default, the collateral pro rata. Liquidates a defaulted loan first. */
+/**
+ * Redeem `shares` for credit tokens and, after a default, the collateral pro rata. Liquidates a defaulted loan first.
+ * For the ENDING stage. While RUNNING, redeem pays idle credit first come, first served like withdraw, bypassing the fair
+ * share: withdraw with `checkedVaultWithdrawTx` instead.
+ */
 export const vaultRedeemTx = (vault: Address, shares: bigint, owner: Address): Tx =>
   tx(vault, encodeFunctionData({ abi: crowdsourceVaultAbi, functionName: 'redeem', args: [shares, owner, owner] }), `redeem ${shares} vault shares`)
+
+/**
+ * The withdrawal to send for `owner`, checked against the chain: POOLING up to `maxWithdraw`; RUNNING up to the owner's FAIR
+ * SHARE (`lenderClaim(...).claimable`), never more, with no override; ENDING refused (redeem instead). `'all'` takes the
+ * limit. Throws, with the reason, when the amount is above the limit or the fair share cannot be read.
+ */
+export async function checkedVaultWithdrawTx(pub: PublicClient, vault: Address, assets: bigint | 'all', owner: Address, o: { chainId?: number; loanCreatedBlock?: bigint } = {}): Promise<{ tx: Tx; assets: bigint; vault: VaultInfo }> {
+  const v = await getVault(pub, vault, { ...o, holder: owner })
+  const h = v.holder!
+  if (v.stage === 'ENDING') throw new Error(`the vault's loan #${v.loanId} has ended: withdraw is disabled, redeem the shares instead`)
+  let limit = h.maxWithdraw
+  if (v.stage === 'RUNNING') {
+    if (!h.fairShare) throw new Error(`cannot read ${h.address}'s fair share (${h.fairShareError}); withdraw nothing until it can be read, e.g. with an RPC that serves logs or loanCreatedBlock`)
+    limit = h.fairShare.claimable
+  }
+  const amount = assets === 'all' ? limit : assets
+  if (amount === 0n) throw new Error(`${h.address} can withdraw nothing now${v.stage === 'RUNNING' ? ' (their fair share of what the vault received is 0)' : ''}`)
+  if (amount > limit) {
+    throw new Error(v.stage === 'RUNNING'
+      ? `${amount} base units is more than ${h.address}'s fair share, ${limit}. The contract would allow ${h.maxWithdraw}, first come, first served, but taking more than the fair share takes other lenders' repayments and leaves them more of the default risk. Withdraw at most ${limit}.`
+      : `at most ${limit} base units can be withdrawn now`)
+  }
+  return { tx: tx(vault, encodeFunctionData({ abi: crowdsourceVaultAbi, functionName: 'withdraw', args: [amount, owner, owner] }), `withdraw ${amount} base units from the vault${v.stage === 'RUNNING' ? ' (within the fair share)' : ''}`), assets: amount, vault: v }
+}
+
+/* ---------------- Fair share of a RUNNING crowdsource vault ---------------- */
+
+export type LenderClaimWithdrawal = { assets: bigint; shares: bigint; owner: Address; blockNumber: bigint; logIndex: number }
+export type LenderClaimRepayment = { amount: bigint; blockNumber: bigint; logIndex: number }
+export type LenderClaimInput = {
+  currentLiquidAssets: bigint // the vault's credit-token balance now
+  currentTotalShares: bigint
+  currentUserShares: bigint
+  onChainMaxWithdraw: bigint // the contract's limit: maxWithdraw while RUNNING, convertToAssets(shares) once the loan ended
+  owner: Address
+  repayments: LenderClaimRepayment[] // LOANRepaid of the vault's loan since it was created
+  withdrawals: LenderClaimWithdrawal[] // the vault's Withdraw events (every owner) since the loan was created
+}
+export type LenderClaimCalculation = {
+  claimable: bigint // what the owner may withdraw now: their remaining entitlement, capped by the contract and the vault's cash
+  cumulativeEntitlement: bigint // their part of the cash at acceptance plus of every repayment, by the shares held when it arrived
+  withdrawn: bigint // what they withdrew since the loan was created
+  initialLiquidAssets: bigint // cash in the vault right after acceptance (unlent deposits, Aave interest, direct transfers)
+  initialTotalShares: bigint
+  initialUserShares: bigint
+}
+export type LenderClaim = LenderClaimCalculation & {
+  vault: Address
+  owner: Address
+  loanId: bigint
+  stage: VaultStage
+  blockNumber: bigint // everything is read at this block
+  loanCreatedBlock: bigint
+  shares: bigint
+  maxWithdraw: bigint // the contract's own limit, for comparison
+  liquidAssets: bigint
+}
+
+const minOf = (...v: bigint[]) => v.reduce((a, b) => (b < a ? b : a))
+
+/**
+ * A lender's FAIR SHARE of a crowdsource vault whose loan is running: the same calculation as OWN's loan page
+ * (own-mortgage-ui `app/lib/lender-claim.ts`). The cash in the vault right after acceptance and every repayment are split by
+ * the shares each lender held when it arrived (withdrawals burn shares); what the lender already withdrew is deducted; the
+ * result is capped by the contract's limit and the vault's cash. It assumes vault shares are not transferred after the loan
+ * started. Pure: `lenderClaim` reads the inputs from the chain.
+ */
+export function calculateLenderClaim(i: LenderClaimInput): LenderClaimCalculation {
+  const me = i.owner.toLowerCase()
+  const sum = (xs: bigint[]) => xs.reduce((a, b) => a + b, 0n)
+  const mine = i.withdrawals.filter((w) => w.owner.toLowerCase() === me)
+  const withdrawn = sum(mine.map((w) => w.assets))
+  const initialTotalShares = i.currentTotalShares + sum(i.withdrawals.map((w) => w.shares))
+  const initialUserShares = i.currentUserShares + sum(mine.map((w) => w.shares))
+  const cumulativeLiquid = i.currentLiquidAssets + sum(i.withdrawals.map((w) => w.assets))
+  const repaid = sum(i.repayments.map((r) => r.amount))
+  const initialLiquidAssets = cumulativeLiquid > repaid ? cumulativeLiquid - repaid : 0n
+  let totalShares = initialTotalShares, userShares = initialUserShares
+  let cumulativeEntitlement = totalShares > 0n ? initialLiquidAssets * userShares / totalShares : 0n
+  const events = [
+    ...i.repayments.map((r) => ({ ...r, kind: 'repayment' as const })),
+    ...i.withdrawals.map((w) => ({ ...w, kind: 'withdrawal' as const })),
+  ].sort((a, b) => (a.blockNumber < b.blockNumber ? -1 : a.blockNumber > b.blockNumber ? 1 : a.logIndex - b.logIndex))
+  for (const e of events) {
+    if (e.kind === 'repayment') {
+      if (totalShares > 0n) cumulativeEntitlement += e.amount * userShares / totalShares
+      continue
+    }
+    totalShares = e.shares > totalShares ? 0n : totalShares - e.shares
+    if (e.owner.toLowerCase() === me) userShares = e.shares > userShares ? 0n : userShares - e.shares
+  }
+  const remaining = cumulativeEntitlement > withdrawn ? cumulativeEntitlement - withdrawn : 0n
+  return { claimable: minOf(remaining, i.onChainMaxWithdraw, i.currentLiquidAssets), cumulativeEntitlement, withdrawn, initialLiquidAssets, initialTotalShares, initialUserShares }
+}
+
+/** `eth_getLogs` over [fromBlock, toBlock], bisecting the range when the RPC refuses it (range caps). Results in block order. */
+async function logsInRange(pub: PublicClient, q: { address: Address; event: any; args?: Record<string, unknown>; fromBlock: bigint; toBlock: bigint }): Promise<any[]> {
+  if (q.toBlock < q.fromBlock) return []
+  try {
+    return await pub.getLogs({ address: q.address, event: q.event, args: q.args as any, fromBlock: q.fromBlock, toBlock: q.toBlock })
+  } catch (e) {
+    if (q.toBlock - q.fromBlock < 50n) throw new Error(`eth_getLogs keeps failing at block ${q.fromBlock}: ${e instanceof BaseError ? e.shortMessage : e}. Use an RPC that serves logs`)
+    const mid = q.fromBlock + (q.toBlock - q.fromBlock) / 2n
+    return [...await logsInRange(pub, { ...q, toBlock: mid }), ...await logsInRange(pub, { ...q, fromBlock: mid + 1n })]
+  }
+}
+const eventAbi = (abi: readonly any[], name: string) => abi.find((x) => x.type === 'event' && x.name === name)
+
+/** The block of a v1.5 loan's `LOANCreated` event, searched from the v1.5 deployment block. */
+export async function loanCreatedBlock(pub: PublicClient, loanId: bigint, o: { chainId?: number; toBlock?: bigint } = {}): Promise<bigint> {
+  const chainId = o.chainId ?? (await pub.getChainId())
+  const toBlock = o.toBlock ?? (await pub.getBlockNumber({ cacheTime: 0 }))
+  const logs = await logsInRange(pub, { address: PWN.loan, event: eventAbi(loanAbi, 'LOANCreated'), args: { loanId }, fromBlock: DEPLOYMENT_BLOCK[chainId] ?? 0n, toBlock })
+  if (!logs.length) throw new Error(`no LOANCreated event for loan ${loanId} up to block ${toBlock}`)
+  return logs[0].blockNumber as bigint
+}
+
+/**
+ * Reads `owner`'s fair share of a crowdsource vault (see `calculateLenderClaim`) at one block: the vault's Withdraw events and
+ * the loan's LOANRepaid events since the loan was created, the vault's cash and the shares. Pass `loanCreatedBlock` (the
+ * block of the loan's LOANCreated event) to skip searching for it. Needs an RPC that serves logs. While POOLING there is no
+ * cap: `claimable` is `maxWithdraw`.
+ */
+export async function lenderClaim(pub: PublicClient, vault: Address, owner: Address, o: { chainId?: number; loanCreatedBlock?: bigint; blockNumber?: bigint } = {}): Promise<LenderClaim> {
+  const blockNumber = o.blockNumber ?? (await pub.getBlockNumber({ cacheTime: 0 }))
+  const read = (functionName: string, args: unknown[] = []): Promise<any> => pub.readContract({ address: vault, abi: crowdsourceVaultAbi, functionName: functionName as any, args: args as any, blockNumber })
+  const [loanId, loanContract, asset, shares, totalShares, maxWithdraw] = await Promise.all([
+    read('loanId'), read('loanContract'), read('asset'), read('balanceOf', [owner]), read('totalSupply'), read('maxWithdraw', [owner])])
+  const base = { vault: getAddress(vault), owner: getAddress(owner), loanId, blockNumber, shares, maxWithdraw }
+  if (loanId === 0n) {
+    return { ...base, stage: 'POOLING', loanCreatedBlock: 0n, liquidAssets: 0n, claimable: maxWithdraw, cumulativeEntitlement: maxWithdraw, withdrawn: 0n, initialLiquidAssets: 0n, initialTotalShares: totalShares, initialUserShares: shares }
+  }
+  if (!isAddressEqual(loanContract, PWN.loan)) throw new Error(`vault ${vault} lends through ${loanContract}, not PWNLoan v1.5`)
+  const status = Number(await pub.readContract({ address: PWN.loan, abi: loanAbi, functionName: 'getLOANStatus', args: [loanId], blockNumber }))
+  const stage: VaultStage = status === LoanStatus.RUNNING ? 'RUNNING' : 'ENDING'
+  const onChainMaxWithdraw: bigint = stage === 'RUNNING' ? maxWithdraw : await read('convertToAssets', [shares])
+  const fromBlock = o.loanCreatedBlock ?? (await loanCreatedBlock(pub, loanId, { chainId: o.chainId, toBlock: blockNumber }))
+  const [liquidAssets, withdrawLogs, repayLogs] = await Promise.all([
+    pub.readContract({ address: asset, abi: erc20Abi, functionName: 'balanceOf', args: [vault], blockNumber }),
+    logsInRange(pub, { address: vault, event: eventAbi(crowdsourceVaultAbi, 'Withdraw'), fromBlock, toBlock: blockNumber }),
+    logsInRange(pub, { address: PWN.loan, event: eventAbi(loanAbi, 'LOANRepaid'), args: { loanId }, fromBlock, toBlock: blockNumber }),
+  ])
+  const withdrawals: LenderClaimWithdrawal[] = withdrawLogs.map((l) => ({ assets: l.args.assets, shares: l.args.shares, owner: l.args.owner, blockNumber: l.blockNumber, logIndex: l.logIndex }))
+  const repayments: LenderClaimRepayment[] = repayLogs.map((l) => ({ amount: l.args.repaymentAmount, blockNumber: l.blockNumber, logIndex: l.logIndex }))
+  const calc = calculateLenderClaim({ currentLiquidAssets: liquidAssets, currentTotalShares: totalShares, currentUserShares: shares, onChainMaxWithdraw, owner, repayments, withdrawals })
+  return { ...base, ...calc, stage, loanCreatedBlock: fromBlock, liquidAssets }
+}
 
 /** Plain-language state of a crowdsource vault for a depositor or a borrower. */
 export async function describeVault(pub: PublicClient, v: VaultInfo): Promise<string> {
@@ -1194,11 +1370,18 @@ export async function describeVault(pub: PublicClient, v: VaultInfo): Promise<st
     v.genuine ? 'It lends through PWNLoan v1.5 and the deployed Installments product.' : `WARNING: its loanContract ${v.loanContract} or product ${v.product} is not the deployed PWN v1.5 one: do not trust it.`,
   ]
   if (v.stage === 'POOLING') lines.push(`Stage POOLING: ${A(v.totalAssets)} deposited (idle funds earn Aave interest). Anyone can deposit and withdraw until a borrower accepts the vault's offer.`)
-  if (v.stage === 'RUNNING') lines.push(`Stage RUNNING: it funded loan #${v.loanId}. No new deposits. Repayments flow straight into the vault; depositors can withdraw only what is idle in it. Total assets ${A(v.totalAssets)}.`)
+  if (v.stage === 'RUNNING') lines.push(`Stage RUNNING: it funded loan #${v.loanId}. No new deposits. Repayments flow straight into the vault. The contract lets depositors withdraw its idle cash first come, first served, but each may take only their FAIR SHARE: their part of the cash left at acceptance and of every repayment, by their shares, minus what they already withdrew. Total assets ${A(v.totalAssets)}.`)
   if (v.stage === 'ENDING') lines.push(`Loan #${v.loanId} ended (status ${STATUS_NAME[v.loanStatus ?? 0]}). Depositors redeem shares (withdraw is disabled once the vault notices); after a default, redeem also pays the collateral pro rata and the first redeem liquidates the loan.`)
   if (v.holder) {
     const h = v.holder
-    lines.push(`${h.address}: ${h.shares} shares worth ${A(h.assets)}; can withdraw ${A(h.maxWithdraw)} or redeem ${h.maxRedeem} shares now.${h.collateralOnRedeem ? ` Redeeming all also pays ${h.collateralOnRedeem} base units of collateral.` : ''}`)
+    if (v.stage === 'RUNNING') {
+      lines.push(`${h.address}: ${h.shares} shares worth ${A(h.assets)}.`)
+      lines.push(h.fairShare
+        ? `You can withdraw ${A(h.fairShare.claimable)} now (your fair share); the contract would allow ${A(h.maxWithdraw)}. Never withdraw more than the fair share: the rest belongs to the other lenders. Taking it would not change anyone's interest rate, but it would leave them without cash until the next repayments and with more of the default risk.`
+        : `Your fair share could not be read (${h.fairShareError}): withdraw nothing until it can be (an RPC that serves logs, or the loan's LOANCreated block).`)
+    } else {
+      lines.push(`${h.address}: ${h.shares} shares worth ${A(h.assets)}; can withdraw ${A(h.maxWithdraw)} or redeem ${h.maxRedeem} shares now.${h.collateralOnRedeem ? ` Redeeming all also pays ${h.collateralOnRedeem} base units of collateral.` : ''}`)
+    }
   }
   return lines.join('\n')
 }

@@ -24,7 +24,8 @@ import {
   findProposals, getLoan, describeLoan, describeProposal, quoteCollateral, installmentsInterest, debtLimitAt, debtAt, safeUntil,
   minimumRepayment, isDefaultedAt, aprFromPercent, ltvFromPercent, parseAmount, parseDuration, formatTokenAmount, formatSeconds,
   loanAbi, installmentsAbi, revokedNonceAbi, utilizedCreditAbi, loanTokenAbi, erc20Abi, crowdsourceVaultAbi,
-  makeProposalAcceptableTx, repayTx, getVault, describeVault, findVaultOffer, vaultDepositTx, vaultRedeemTx, vaultWithdrawTx, approveTx, AAVE_V3_POOL,
+  makeProposalAcceptableTx, repayTx, getVault, describeVault, findVaultOffer, vaultDepositTx, vaultRedeemTx, approveTx, AAVE_V3_POOL,
+  lenderClaim, checkedVaultWithdrawTx, calculateLenderClaim,
   type InstallmentsLoanState, type InstallmentsProposal,
 } from './pwn-v1.5.ts'
 
@@ -260,8 +261,10 @@ async function main() {
     ok(cOther.problems.some((x) => x.startsWith('CallerNotAllowedAcceptor')), 'only the allowed borrower may accept (CallerNotAllowedAcceptor)')
     const cv = await checkProposal(pub as any, vAccept)
     ok(cv.ok, `the borrower's check passes with the self-hook spec filled in (${cv.problems.join('; ') || 'no problems'})`)
-    const vLoan = loanIdFrom(await send(B, { address: PWN.loan, abi: loanAbi, functionName: 'create', args: createArgs({ ...vAccept, proposerSpec: cv.proposerSpec }) }))
-    v = await getVault(pub as any, vault, { chainId, holder: lender.address })
+    const vCreate = await send(B, { address: PWN.loan, abi: loanAbi, functionName: 'create', args: createArgs({ ...vAccept, proposerSpec: cv.proposerSpec }) })
+    const vLoan = loanIdFrom(vCreate)
+    const loanCreatedBlock = vCreate.blockNumber as bigint
+    v = await getVault(pub as any, vault, { chainId, holder: lender.address, loanCreatedBlock })
     ok(v.stage === 'RUNNING' && v.loanId === vLoan, `vault funded loan ${vLoan}: RUNNING`)
     ok(await pub.readContract({ address: PWN.loanToken, abi: loanTokenAbi, functionName: 'ownerOf', args: [vLoan] }) === vault, 'the vault holds the LOAN token')
     ok(v.holder!.maxWithdraw <= parseUnits('1001', 6), `depositors can withdraw only the idle (plus Aave interest) ${v.holder!.maxWithdraw} USDC while it runs`)
@@ -271,8 +274,27 @@ async function main() {
     await send(B, { address: USDC, abi: erc20, functionName: 'approve', args: [PWN.loan, parseUnits('5000', 6)] })
     await send(B, { address: PWN.loan, abi: loanAbi, functionName: 'repay', args: [vLoan, parseUnits('500', 6)] })
     ok((await bal(USDC, vault)) - idleBefore === parseUnits('500', 6) && (await getLoan(pub as any, vLoan)).unclaimedRepayment === 0n, 'a repayment goes straight to the vault (its repayment hook): nothing to claim')
-    await send(L, { address: vault, abi: crowdsourceVaultAbi, functionName: 'withdraw', args: [parseUnits('1000', 6), lender.address, lender.address] })
-    ok(true, 'a depositor withdrew 1,000 USDC of idle liquidity while RUNNING')
+    // Fair share: the cash left at acceptance and the repayment, split by shares; the contract alone would allow more.
+    const vShares = (a: Address) => pub.readContract({ address: vault, abi: crowdsourceVaultAbi, functionName: 'balanceOf', args: [a] })
+    const supply = await pub.readContract({ address: vault, abi: crowdsourceVaultAbi, functionName: 'totalSupply' })
+    const repaid = parseUnits('500', 6)
+    const expected = async (a: Address) => idleBefore * (await vShares(a)) / supply + repaid * (await vShares(a)) / supply
+    const fsL = await lenderClaim(pub as any, vault, lender.address, { chainId, loanCreatedBlock })
+    const fsT = await lenderClaim(pub as any, vault, third.address, { chainId, loanCreatedBlock })
+    ok(fsL.claimable === await expected(lender.address) && fsT.claimable === await expected(third.address),
+      `fair shares are exactly pro rata: ${fsL.claimable} and ${fsT.claimable} base units of ${idleBefore + repaid} in the vault`)
+    ok(fsL.claimable < fsL.maxWithdraw, `the contract alone would let the first depositor take ${fsL.maxWithdraw}, more than their fair share`)
+    let refused = ''
+    await checkedVaultWithdrawTx(pub as any, vault, fsL.claimable + 1n, lender.address, { chainId, loanCreatedBlock }).catch((e) => { refused = (e as Error).message })
+    ok(refused.includes('fair share'), 'checkedVaultWithdrawTx refuses one base unit above the fair share')
+    const vw = await checkedVaultWithdrawTx(pub as any, vault, 'all', lender.address, { chainId, loanCreatedBlock })
+    ok(vw.assets === fsL.claimable, "checkedVaultWithdrawTx 'all' withdraws exactly the fair share")
+    await L.sendTransaction(vw.tx).then((h) => pub.waitForTransactionReceipt({ hash: h }))
+    const fsL2 = await lenderClaim(pub as any, vault, lender.address, { chainId, loanCreatedBlock })
+    const fsT2 = await lenderClaim(pub as any, vault, third.address, { chainId, loanCreatedBlock })
+    ok(fsL2.claimable === 0n && fsL2.withdrawn === fsL.claimable && fsT2.claimable === fsT.claimable, "after withdrawing it, nothing more for that depositor; the other's fair share is untouched")
+    const v2 = await getVault(pub as any, vault, { chainId, holder: third.address, loanCreatedBlock })
+    ok(v2.holder!.fairShare?.claimable === fsT.claimable && (await describeVault(pub as any, v2)).includes('(your fair share)'), 'getVault and describeVault show the fair share')
     await send(B, { address: PWN.loan, abi: loanAbi, functionName: 'repay', args: [vLoan, 0n] })
     ok((await status(vLoan)) === LoanStatus.DEAD, 'full repayment: the loan is DEAD at once, no claim needed')
     v = await getVault(pub as any, vault, { chainId, holder: third.address })
@@ -364,6 +386,37 @@ async function main() {
     const cv = await checkProposal(pub as any, { chainId, proposer: VAULT, proposal: vo.proposal, acceptor: borrower.address, creditAmount: vo.proposal.minCreditAmount, simulate: false })
     ok(cv.proposerSpec !== undefined && !cv.problems.some((x) => x.startsWith('InvalidProposerSpecHash')), 'checkProposal fills in the vault spec by itself')
     ok(vaultLoan === 0n || cv.problems.some((x) => x.startsWith('NonceNotUsable') || x.startsWith('Expired')), `the vault already funded loan ${vaultLoan}, so its single-use offer is used`)
+    if (vaultLoan !== 0n) {
+      // A real Bordel lender's fair share, checked against an independent computation from the same chain data.
+      const BORDEL_LENDER = getAddress('0x537e0C85Ca9fD164B2f28cf4992420b53Fe65D02') // the largest depositor at acceptance
+      const fs = await lenderClaim(archive as any, VAULT, BORDEL_LENDER, { chainId }) // finds the LOANCreated block itself
+      ok(fs.loanCreatedBlock === 24_583_429n, `lenderClaim found loan ${vaultLoan}'s LOANCreated block ${fs.loanCreatedBlock}`)
+      const at = { fromBlock: fs.loanCreatedBlock, toBlock: fs.blockNumber }
+      const ws = parseEventLogs({ abi: crowdsourceVaultAbi, eventName: 'Withdraw', logs: await archive.getLogs({ address: VAULT, ...at }) }) as any[]
+      const rs = parseEventLogs({ abi: loanAbi, eventName: 'LOANRepaid', logs: await archive.getLogs({ address: PWN.loan, ...at }) }).filter((l: any) => l.args.loanId === vaultLoan) as any[]
+      const rd = (functionName: string, args: unknown[] = []) => archive.readContract({ address: VAULT, abi: crowdsourceVaultAbi, functionName: functionName as any, args: args as any, blockNumber: fs.blockNumber }) as Promise<bigint>
+      const [S, s, maxW, cash] = await Promise.all([rd('totalSupply'), rd('balanceOf', [BORDEL_LENDER]), rd('maxWithdraw', [BORDEL_LENDER]),
+        archive.readContract({ address: USDC, abi: erc20, functionName: 'balanceOf', args: [VAULT], blockNumber: fs.blockNumber })])
+      // Walk the history: start from the shares at acceptance (current + burned), add each repayment pro rata, burn on withdraw.
+      const evs = [...ws.map((l) => ({ l, w: true })), ...rs.map((l) => ({ l, w: false }))]
+        .sort((a, b) => Number(a.l.blockNumber - b.l.blockNumber) || a.l.logIndex - b.l.logIndex)
+      const sumOf = (xs: any[], f: (l: any) => bigint): bigint => xs.reduce((x: bigint, l) => x + f(l), 0n)
+      const isMine = (l: any) => getAddress(l.args.owner) === BORDEL_LENDER
+      const mineW = ws.filter(isMine)
+      let tot: bigint = S + sumOf(ws, (l) => l.args.shares)
+      let mine: bigint = s + sumOf(mineW, (l) => l.args.shares)
+      const start: bigint = (cash as bigint) + sumOf(ws, (l) => l.args.assets) - sumOf(rs, (l) => l.args.repaymentAmount)
+      let ent: bigint = start * mine / tot
+      for (const { l, w } of evs) {
+        if (!w) { ent += l.args.repaymentAmount * mine / tot; continue }
+        tot -= l.args.shares
+        if (isMine(l)) mine -= l.args.shares
+      }
+      const taken = sumOf(mineW, (l) => l.args.assets)
+      const want = [ent > taken ? ent - taken : 0n, maxW, cash as bigint].reduce((a, b) => (b < a ? b : a))
+      ok(fs.claimable === want && fs.cumulativeEntitlement === ent, `the Bordel lender's fair share ${fs.claimable} matches an independent computation (entitlement ${ent}, withdrawn ${taken})`)
+      ok(fs.claimable <= fs.maxWithdraw && fs.claimable <= fs.liquidAssets, `it is within the contract's limit ${fs.maxWithdraw} and the vault's cash ${fs.liquidAssets}`)
+    }
   } catch (x) {
     if ((x as Error).message.startsWith('ASSERT')) throw x
     console.log(`  - SKIPPED: the RPC has no archive state or logs (${(x as Error).message.split('\n')[0].slice(0, 120)}). Set ARCHIVE_RPC to an archive endpoint.`)
@@ -373,6 +426,17 @@ async function main() {
   console.log('10. units and builders')
   ok(aprFromPercent(10) === 1000n && aprFromPercent('12.5') === 1250n, 'aprFromPercent: 4 decimals (10% = 1000)')
   ok(ltvFromPercent(50) === 5000n, 'ltvFromPercent(50) == 5000')
+  { // calculateLenderClaim: the cases of own-mortgage-ui test/lender-claim.test.ts
+    const O: Address = '0x00000000000000000000000000000000000000a1', X: Address = '0x00000000000000000000000000000000000000b2'
+    const c1 = calculateLenderClaim({ currentLiquidAssets: 220n, currentTotalShares: 350n, currentUserShares: 75n, onChainMaxWithdraw: 1000n, owner: O,
+      repayments: [{ amount: 200n, blockNumber: 10n, logIndex: 0 }, { amount: 150n, blockNumber: 20n, logIndex: 0 }],
+      withdrawals: [{ assets: 50n, shares: 25n, owner: O, blockNumber: 15n, logIndex: 0 }, { assets: 80n, shares: 75n, owner: X, blockNumber: 18n, logIndex: 0 }] })
+    ok(c1.initialUserShares === 100n && c1.cumulativeEntitlement === 76n && c1.withdrawn === 50n && c1.claimable === 26n, 'fair share: repayments split by the shares held when each arrived, own withdrawals deducted')
+    const c2 = calculateLenderClaim({ currentLiquidAssets: 120n, currentTotalShares: 100n, currentUserShares: 25n, onChainMaxWithdraw: 1000n, owner: O, repayments: [{ amount: 100n, blockNumber: 10n, logIndex: 0 }], withdrawals: [] })
+    ok(c2.initialLiquidAssets === 20n && c2.cumulativeEntitlement === 30n && c2.claimable === 30n, 'fair share: cash left at acceptance is shared pro rata too')
+    const c3 = calculateLenderClaim({ currentLiquidAssets: 30n, currentTotalShares: 100n, currentUserShares: 50n, onChainMaxWithdraw: 20n, owner: O, repayments: [{ amount: 100n, blockNumber: 10n, logIndex: 0 }], withdrawals: [] })
+    ok(c3.claimable === 20n, "fair share: capped by the contract's maxWithdraw")
+  }
   let e = ''
   try { ltvFromPercent(101) } catch (x) { e = (x as Error).message }
   ok(e.includes('InvalidLoanToValue'), 'ltvFromPercent rejects LTV above 100%')

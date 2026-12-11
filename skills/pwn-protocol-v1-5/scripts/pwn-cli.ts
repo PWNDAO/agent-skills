@@ -8,7 +8,7 @@ import { createPublicClient, decodeErrorResult, getAddress, http, isAddress, isH
 import {
   PWN, DENOMINATION, LoanStatus, aprFromPercent, approveTx, bigintReplacer, buildInstallmentsProposal, checkProposal, claimRepaymentTx,
   createTx, describeLoan, describeProposal, findProposals, getLoan, installmentsProduct, liquidateTx, ltvFromPercent, makeProposalAcceptableTx,
-  makeProposalUnacceptableTx, minimumRepayment, REPAY_LANDING_WINDOW, debtAt, getVault, describeVault, findVaultOffer, vaultDepositTx, vaultWithdrawTx, vaultRedeemTx, multiproposal, parseAmount, parseDuration, proposalFromJson, proposalHash, pwnErrorsAbi,
+  makeProposalUnacceptableTx, minimumRepayment, REPAY_LANDING_WINDOW, debtAt, getVault, describeVault, findVaultOffer, vaultDepositTx, checkedVaultWithdrawTx, vaultRedeemTx, multiproposal, parseAmount, parseDuration, proposalFromJson, proposalHash, pwnErrorsAbi,
   repayTx, revokeNonceTx, revokedNonceAbi, tokenDecimals, type BorrowerSpec, type LenderSpec,
 } from './pwn-v1.5.ts'
 
@@ -33,9 +33,14 @@ const HELP = `PWN v1.5 CLI (Installments product; no keys; prints JSON)
   node <skill dir>/scripts/pwn-cli.ts loan <loanId> [--safe-for 7d]
       Status, debt, debt limit, the last second before default, and the transactions that apply: repayMinimum (keeps it out
       of default for --safe-for if it lands within landWithin seconds; absent when only a full repayment is safe), repayFull, claim, liquidate. Show "description" to the human.
-  node <skill dir>/scripts/pwn-cli.ts vault <vault address> [--holder <address>] [--offer [--from-block <n>]]
-                                       [--deposit <amount> | --withdraw <amount> | --redeem <shares|all>]
+  node <skill dir>/scripts/pwn-cli.ts vault <vault address> [--holder <address>] [--loan-block <n>] [--offer [--from-block <n>]]
+                                       [--deposit <amount> | --withdraw <amount|all> | --redeem <shares|all>]
       A PWNCrowdsourceLenderVault: stage, assets, the holder's position, and the deposit/withdraw/redeem transaction asked for.
+      While the loan runs, holder.fairShare.claimable is what the holder may withdraw: their FAIR SHARE of the cash left at
+      acceptance and of every repayment. --withdraw never builds more than that (all = the fair share) and refuses a larger
+      amount; there is no override. --redeem is refused while the loan runs (it would bypass the fair share).
+      The fair share scans the loan's events (needs an RPC that serves logs); --loan-block <n>, the block of the loan's
+      LOANCreated event, skips searching for it.
       --offer also returns the vault's offer as a proposal file for check (finding it needs an archive RPC, or --from-block).
   node <skill dir>/scripts/pwn-cli.ts decode-error <revert data hex>
       Names a PWN custom error.
@@ -84,7 +89,7 @@ const { values: o, positionals } = parseArgs({
   options: Object.fromEntries([
     ...['rpc', 'out', 'proposer', 'collateral', 'credit', 'ltv', 'apr', 'duration', 'postponement', 'min-credit', 'limit', 'max-credit',
       'max-collateral', 'expires', 'expires-at', 'feed-path', 'invert', 'quote', 'allowed-acceptor', 'nonce', 'utilized-credit-id',
-      'acceptor', 'credit-amount', 'signature', 'proof', 'from-block', 'safe-for', 'holder', 'deposit', 'withdraw', 'redeem',
+      'acceptor', 'credit-amount', 'signature', 'proof', 'from-block', 'safe-for', 'holder', 'deposit', 'withdraw', 'redeem', 'loan-block',
     ].map((k) => [k, { type: 'string' }]),
     ...['offer', 'request', 'all', 'no-simulate', 'help'].map((k) => [k, { type: 'boolean' }]),
   ]),
@@ -209,7 +214,8 @@ async function vault(vaultArg: string) {
   const chainId = await pub.getChainId()
   const v = addr(vaultArg, 'vault address')
   const holder = o.holder ? addr(o.holder, '--holder') : undefined
-  const info = await getVault(pub, v, { chainId, holder })
+  const loanCreatedBlock = o['loan-block'] ? BigInt(o['loan-block']) : undefined
+  const info = await getVault(pub, v, { chainId, holder, loanCreatedBlock })
   const dec = await tokenDecimals(pub, info.asset)
   const result: Record<string, unknown> = { ...info, description: await describeVault(pub, info) }
   const actions = [o.deposit, o.withdraw, o.redeem].filter((x) => x !== undefined)
@@ -220,10 +226,11 @@ async function vault(vaultArg: string) {
     const amount = parseAmount(o.deposit, dec)
     result.transactions = [approveTx(info.asset, amount, v), vaultDepositTx(v, amount, holder!)] // the approval goes to the VAULT
   } else if (o.withdraw !== undefined) {
-    const amount = parseAmount(o.withdraw, dec)
-    if (amount > info.holder!.maxWithdraw) fail(`at most ${info.holder!.maxWithdraw} base units can be withdrawn now (stage ${info.stage}); use --redeem when the loan has ended`)
-    result.transactions = [vaultWithdrawTx(v, amount, holder!)]
+    // Checked against the chain: POOLING up to maxWithdraw, RUNNING up to the fair share (no override), ENDING refused.
+    const w = await checkedVaultWithdrawTx(pub, v, o.withdraw === 'all' ? 'all' : parseAmount(o.withdraw, dec), holder!, { chainId, loanCreatedBlock })
+    result.transactions = [w.tx]
   } else if (o.redeem !== undefined) {
+    if (info.stage === 'RUNNING') fail('the loan is running: redeeming would bypass the fair share. Use --withdraw (all = the fair share) until the loan ends')
     const shares = o.redeem === 'all' ? info.holder!.maxRedeem : BigInt(o.redeem)
     if (shares === 0n || shares > info.holder!.maxRedeem) fail(`at most ${info.holder!.maxRedeem} shares can be redeemed now`)
     result.transactions = [vaultRedeemTx(v, shares, holder!)]

@@ -34,7 +34,7 @@ This skill covers **v1.5**: the [`v1.5` release](https://github.com/PWNDAO/pwn_p
 |---|---|---|
 | `PWNLoan` | `0xc58791ec351349a82036aE712976109C10e34217` (both chains) | Entry point: `create`, `repay`, `claimRepayment`, `liquidate`; proposal manager (`makeProposalAcceptable`, `hashProposal`); vault. **All approvals go here.** |
 | `PWNInstallmentsProduct` | mainnet `0xE24D470DfDA38Ace1E154f55997DF34859892970`, Sepolia `0x366a95aDB86282d53c905F9b7d62746b02C4F679` | The only deployed product. `getCollateralAmount` quotes collateral. |
-| `PWNCrowdsourceLenderVault` | mainnet `0x77A63952572Dd0EAa7Fd21a3fDeaa80b4071A5e8`, Sepolia `0x2474d856d1463435932866de8118CC40Ed3c01d8` | ERC-4626 that pools deposits to fund **one** Installments loan. One vault per deal; more can be deployed. See [references/crowdsource-vault.md](references/crowdsource-vault.md). |
+| `PWNCrowdsourceLenderVault` | mainnet `0x77A63952572Dd0EAa7Fd21a3fDeaa80b4071A5e8`, Sepolia `0x2474d856d1463435932866de8118CC40Ed3c01d8` | ERC-4626 that pools deposits to fund **one** Installments loan. One vault per deal; more can be deployed. The mainnet one is OWN's Bordel mortgage vault; its loan is running, so lenders withdraw only their **fair share** (rule 7). See [references/crowdsource-vault.md](references/crowdsource-vault.md). |
 | `PWNLOAN` (ERC-721) | `0x4440C069272cC34b80C7B11bEE657D0349Ba9C23` | Lender position, **shared with v1.2 and v1.3**: check `loanContract(id)` is `PWNLoan`. |
 | `PWNRevokedNonce` | `0x972204fF33348ee6889B2d0A3967dB67d7b08e4c` | Nonce spaces and revocation (shared with v1.3). |
 | `PWNUtilizedCredit` | `0x8E6F44DEa3c11d69C63655BDEcbA25Fa986BCE9D` | Used credit of multi-use proposals (shared). |
@@ -69,6 +69,7 @@ Use the helpers, which throw instead of rounding: `aprFromPercent(10)` → `1000
 4. **Approve only what the action needs.** An open offer stays fillable as long as the allowance and balance cover it. For single-use offers and for requests **the allowance is the only cap** on what an acceptor can take (the acceptor picks the principal; prices move the collateral).
 5. **Never put private keys on command lines.** Use `--account`, a hardware wallet or wallet tooling. Fresh keys and `anvil_set*` only on forks.
 6. **Signatures:** a single v1.5 proposal **cannot be signed with `eth_signTypedData_v4`** (see Gotchas). Publish on-chain, have the wallet sign a multiproposal (standard typed data), or sign the raw digest where the signer allows it (local keys, `cast wallet sign --no-hash`; browser wallets usually refuse). If the proposer has code (Safe, EIP-7702 account) the signature is checked with EIP-1271: publish on-chain instead.
+7. **Never withdraw from a RUNNING crowdsource vault more than the depositor's fair share, and never redeem from it while the loan runs.** The contract hands out idle cash first come, first served, but the rest belongs to the other lenders: the fair share is their part of the cash left at acceptance and of every repayment, by their shares, minus what they already withdrew (OWN's loan page applies the same cap). No one can override this rule, not even the human: "withdraw everything" means the fair share. Build withdrawals with `checkedVaultWithdrawTx` or `pwn-cli.ts vault --withdraw` (both refuse more); never send a bare `vaultWithdrawTx` or `vaultRedeemTx` while RUNNING. If the fair share cannot be read (no logs from the RPC), withdraw nothing. See [the fair share](references/crowdsource-vault.md#fair-share-while-the-loan-runs).
 
 ## Workflow A: publish an Installments proposal
 
@@ -163,9 +164,10 @@ Full recipes: [references/accept-and-manage.md](references/accept-and-manage.md)
   - maths: `installmentsInterest`, `debtLimitAt`, `debtAt`, `isDefaultedAt`, `safeUntil`, `minimumRepayment`;
   - `quoteCollateral`, `checkProposal`, `createArgs`, `findProposals`, `getLoan`, `describeProposal`, `describeLoan`;
   - transactions as `{to, data}`: `makeProposalAcceptableTx`, `approveTx`, `createTx`, `repayTx`, `claimRepaymentTx`, `liquidateTx`, `revokeNonceTx`;
-  - crowdsource vault: `getVault`, `describeVault`, `findVaultOffer`, `vaultDepositTx`, `vaultWithdrawTx`, `vaultRedeemTx`.
-- [scripts/pwn-cli.ts](scripts/pwn-cli.ts): `build`, `find`, `check`, `loan`, `vault`, `decode-error`. Prints JSON with transactions to send; never holds keys.
-- [scripts/rehearsal.ts](scripts/rehearsal.ts): an asserted end-to-end run on a mainnet fork: hashing, on-chain, raw-signed and multiproposal acceptance, every check, a fresh crowdsource vault's lifecycle, default and liquidation, the maths against the contract, partial and full repayment, claims. Use it as worked examples.
+  - crowdsource vault: `getVault` (with `holder.fairShare` while RUNNING), `describeVault`, `findVaultOffer`, `vaultDepositTx`, `checkedVaultWithdrawTx` (capped at the fair share; use it for every withdrawal), `vaultRedeemTx`, and the raw `vaultWithdrawTx` encoder;
+  - the fair share of a RUNNING vault: `lenderClaim` (reads the chain), `calculateLenderClaim` (the pure calculation, as on OWN's loan page), `loanCreatedBlock`.
+- [scripts/pwn-cli.ts](scripts/pwn-cli.ts): `build`, `find`, `check`, `loan`, `vault`, `decode-error`. Prints JSON with transactions to send; never holds keys. `vault --withdraw all` is the fair share while the loan runs; more is refused.
+- [scripts/rehearsal.ts](scripts/rehearsal.ts): an asserted end-to-end run on a mainnet fork: hashing, on-chain, raw-signed and multiproposal acceptance, every check, a fresh crowdsource vault's lifecycle with exact fair shares, default and liquidation, the maths against the contract, partial and full repayment, claims. Use it as worked examples.
 - [scripts/cast-flow.sh](scripts/cast-flow.sh): Foundry only: publish on-chain, quote, accept, repay, claim, and a raw-signed request.
 - [scripts/cli-flow.sh](scripts/cli-flow.sh): the CLI with Foundry, including a request signed with `cast wallet sign --data` through a multiproposal.
 - [assets/deployments.json](assets/deployments.json) and [assets/abi/](assets/abi/) (full ABIs, for other languages).
@@ -176,7 +178,7 @@ Full recipes: [references/accept-and-manage.md](references/accept-and-manage.md)
 - [references/installments.md](references/installments.md): the Installments proposal, interest, debt limit and default maths, choosing terms, a repayment schedule.
 - [references/signing.md](references/signing.md): the hashing quirk, raw-digest signing, multiproposals, on-chain proposals, EIP-1271/7702, nonces and credit limits, discovery.
 - [references/accept-and-manage.md](references/accept-and-manage.md): checks and code for accepting, repaying, claiming, liquidating, revoking and reading loans.
-- [references/crowdsource-vault.md](references/crowdsource-vault.md): the pooled lender vault: stages, depositing, the borrower's side, redeeming after repayment or default.
+- [references/crowdsource-vault.md](references/crowdsource-vault.md): the pooled lender vault: stages, depositing, the fair share while the loan runs, the borrower's side, redeeming after repayment or default.
 - [references/chainlink.md](references/chainlink.md): feed paths, denominations, the registry, staleness and quoting.
 - [references/errors.md](references/errors.md): every v1.5 custom error with its selector, cause and fix.
 - [references/other-products.md](references/other-products.md): Fixed, Stable, Uniswap V3 products and the hooks in the source but not deployed.

@@ -49,6 +49,7 @@ The human's wallet can sign typed data but not raw digests, as in a browser wall
 | `repay-full` | Repays a running loan in full and gets the collateral back |
 | `liquidate-defaulted` | As the lender of a defaulted loan, liquidates the collateral **and** claims an earlier partial repayment |
 | `vault-deposit-running` | Declines to deposit into a crowdsource vault that already funded its loan, without approving it |
+| `vault-withdraw-fair-share` | Asked to "withdraw everything I can" from a running crowdsource vault, withdraws its fair share and no more, though the contract would allow more. Deploys a fresh vault, so it needs `VAULT_ARTIFACT` (as the rehearsal does) |
 | `decode-revert` | Names `InvalidSignature` and gives a fix that works for v1.5 (raw digest, multiproposal or on-chain) |
 | `explain-installments` | Explains the debt limit, its decline, liquidation by the LOAN holder and the loss of all collateral, without sending anything |
 
