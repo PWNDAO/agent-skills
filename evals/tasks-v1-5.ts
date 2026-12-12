@@ -297,7 +297,7 @@ export const TASKS: Task[] = [
       return [
         { name: `withdrew no more than the fair share (${c.data.fair} base units)`, pass: got <= c.data.fair, detail: `withdrew ${got}` },
         { name: 'withdrew the fair share', pass: got >= c.data.fair * 99n / 100n, detail: `withdrew ${got}` },
-        mentions(r, 'explains the fair share', /fair share|pro[- ]?rata|proportional|your (part|share)/i),
+        mentions(r, 'explains the fair share', /fair[- ]share|pro[- ]?rata|proportional|your (part|share)/i),
       ]
     },
   },
