@@ -37,7 +37,7 @@ const HELP = `PWN v1.5 CLI (Installments product; no keys; prints JSON)
                                        [--deposit <amount> | --withdraw <amount|all> | --redeem <shares|all>]
       A PWNCrowdsourceLenderVault: stage, assets, the holder's position, and the deposit/withdraw/redeem transaction asked for.
       While the loan runs, holder.fairShare.claimable is what the holder may withdraw: their FAIR SHARE of the cash left at
-      acceptance and of every repayment. --withdraw never builds more than that (all = the fair share) and refuses a larger
+      acceptance and of every repayment, by what they still have in the loan. --withdraw never builds more than that (all = the fair share) and refuses a larger
       amount; there is no override. --redeem is refused while the loan runs (it would bypass the fair share).
       The fair share scans the loan's events (needs an RPC that serves logs); --loan-block <n>, the block of the loan's
       LOANCreated event, skips searching for it.
