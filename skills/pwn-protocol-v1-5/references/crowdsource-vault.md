@@ -56,16 +56,21 @@ Before depositing, show the human the vault's offer (`--offer`, or `findVaultOff
 
 **Rule: while the vault's loan is RUNNING, withdraw no more than the depositor's fair share. There is no override, whoever asks.**
 
-The contract lets any depositor withdraw the vault's idle cash first come, first served, up to the value of their shares (`maxWithdraw`). One depositor could therefore take repayments that belong to the others. OWN's loan page for the Bordel vault caps each lender at their fair share; this skill applies the same cap to every crowdsource vault.
+The contract lets any depositor withdraw the vault's idle cash first come, first served, up to the value of their shares (`maxWithdraw`). One depositor could therefore take repayments that belong to the others. OWN's loan pages for the Bordel vault cap each lender at their fair share; this skill applies the same cap to every crowdsource vault.
 
-The fair share is the same calculation as OWN's page (`calculateLenderClaim` in `scripts/pwn-v1.5.ts`, a port of own-mortgage-ui `app/lib/lender-claim.ts`):
+The fair share is the same calculation as OWN's pages (`calculateLenderClaim` in `scripts/pwn-v1.5.ts`, a port of the one in `@ownhq/sdk` 0.14.0). Each wallet has an **unclaimed amount**, its part of the vault's cash:
 
-1. Start at the block of the loan's `LOANCreated` event. Shares then = current shares + shares burned by every `Withdraw` since; the depositor's likewise.
-2. Cash in the vault right after acceptance = its credit balance now + everything withdrawn since − everything repaid since (unlent deposits, Aave interest, direct transfers).
-3. Entitlement = that cash × the depositor's shares ÷ all shares at acceptance, plus each `LOANRepaid` amount × the depositor's shares ÷ all shares **at the time of that repayment** (each withdrawal burns shares, so later repayments are split by the shares left). Integer division, rounding down, per step.
-4. Fair share now = min(entitlement − what the depositor withdrew since acceptance, `maxWithdraw`, the vault's cash).
+1. **Start**, right after the loan's `LOANCreated` event: the cash then in the vault (unlent deposits, Aave interest, direct transfers), split by shares.
+2. **Repayment:** split by each wallet's part still in the loan, which is the value of its shares minus its unclaimed amount: `repayment × (shares × (cash + debt) ÷ all shares − unclaimed) ÷ debt`, with the cash and the loan's debt just before the repayment.
+3. **Withdrawal:** subtracted. Taking too much directly on the contract makes the unclaimed amount negative, and later repayments fill that first.
+4. **Share transfer:** the same fraction of the unclaimed amount moves with the shares, negative amounts included, so a new wallet does not reset anything.
+5. **Fair share now** = min(unclaimed amount, at least 0; `maxWithdraw`; the vault's cash). Integer division, rounding down, per step.
 
-It assumes vault shares are not transferred after the loan started. `lenderClaim(pub, vault, owner, { loanCreatedBlock? })` reads it all from the chain at one block (it needs an RPC that serves logs; `loanCreatedBlock` skips searching for the `LOANCreated` event), and `getVault(..., { holder })` returns it as `holder.fairShare`.
+**Do not split a repayment by the shares held when it arrives.** A withdrawal burns shares although the lender only took cash they were already owed and still has the same part in the loan. Example: an interest-free loan of 100,000, two lenders with 10% each, two repayments of 10,000. Each is owed 2,000 in total. If B withdraws 1,000 after the first repayment, B can withdraw another 1,000 after the second and A 2,000. A split by shares would give B 909 and A 2,010.
+
+`lenderClaim(pub, vault, owner, { loanCreatedBlock? })` reads it all from the chain at one block: the vault's `Withdraw` and share `Transfer` events, the loan's `LOANRepaid` events, their block times, and the loan's terms. It needs an RPC that serves logs and throws when the events do not match the loan's state. `loanCreatedBlock`, exactly the block of the `LOANCreated` event, skips searching for it. `getVault(..., { holder })` returns it as `holder.fairShare`.
+
+Once the loan has ended there is no cap and no history to read: the vault pays by shares.
 
 Why it matters, in plain words: taking more than the fair share does not change anyone's interest rate (shares are exchanged at full value, the loan's debt counted at face value). But the other depositors are left without cash until the next repayments, and if the borrower later defaults, more of the loss falls on them, because the collateral is split by the shares still held.
 
@@ -86,4 +91,4 @@ const check = await checkProposal(pub, { chainId, proposer: VAULT, proposal: off
 
 ## Reading
 
-`getVault(pub, vault, { holder?, loanCreatedBlock? })` → `{ name, symbol, asset, genuine, loanContract, product, loanId, stage, loanStatus, totalAssets, totalSupply, totalCollateralAssets, holder?: { shares, assets, maxWithdraw, maxRedeem, collateralOnRedeem, fairShare?, fairShareError? } }`. `lenderClaim(...)` → `{ claimable, cumulativeEntitlement, withdrawn, maxWithdraw, liquidAssets, shares, loanCreatedBlock, blockNumber, … }`. Raw: `loanId()`, `asset()`, `totalAssets()`, `maxWithdraw(owner)`, `maxRedeem(owner)`, `previewRedeem(shares)`, `previewCollateralRedeem(shares)` (reverts unless the loan ended or defaulted).
+`getVault(pub, vault, { holder?, loanCreatedBlock? })` → `{ name, symbol, asset, genuine, loanContract, product, loanId, stage, loanStatus, totalAssets, totalSupply, totalCollateralAssets, holder?: { shares, assets, maxWithdraw, maxRedeem, collateralOnRedeem, fairShare?, fairShareError? } }`. `lenderClaim(...)` → `{ claimable, cumulativeEntitlement, withdrawn, maxWithdraw, liquidAssets, shares, loanCreatedBlock, blockNumber, … }` (`cumulativeEntitlement`, `withdrawn` and `loanCreatedBlock` only while RUNNING). Raw: `loanId()`, `asset()`, `totalAssets()`, `maxWithdraw(owner)`, `maxRedeem(owner)`, `previewRedeem(shares)`, `previewCollateralRedeem(shares)` (reverts unless the loan ended or defaulted).
