@@ -9,14 +9,15 @@ import {
   PWN, Category, DENOMINATION, kindFromName, aprFromPercent, bigintReplacer, describeProposal, buildDutchAuctionProposal, buildElasticChainlinkProposal,
   buildElasticProposal, buildListProposal, buildSimpleProposal, checkProposal, collateralIdLeaf, createLoanCalldata, creditPerCollateralUnit,
   dutchAuctionValues, loanDuration, loanEndsAt, ltvFromPercent, merkleTree, parseAmount, parseDuration, proposalContract, proposalFromJson,
-  proposalHash, proposalTypedDataJson, pwnErrorsAbi, revokedNonceAbi, tokenDecimals,
+  proposalHash, proposalTypedDataJson, pwnErrorsAbi, requiredApproval, revokedNonceAbi, tokenDecimals,
 } from './pwn-v1.3.ts'
 
 const HELP = `PWN v1.3 CLI (no keys; prints JSON)
 
   node <skill dir>/scripts/pwn-cli.ts build <simple|list|elastic|elastic-chainlink|dutch-auction> [options]
-      Builds and validates a proposal; prints {kind, chainId, proposalContract, proposalHash, description, proposal, typedData}.
+      Builds and validates a proposal; prints {kind, chainId, proposalContract, proposalHash, description, requiredApproval, proposal, typedData}.
       Show "description" to the human and get their OK before signing.
+      Then send "requiredApproval" (to PWNSimpleLoan) as part of publishing: until it is sent, nobody can accept the proposal.
       Sign "typedData" with eth_signTypedData_v4 or: jq .typedData p.json > td.json && cast wallet sign --data --from-file td.json
       Publish on-chain instead with makeProposal(proposal) on proposalContract.
   node <skill dir>/scripts/pwn-cli.ts check <proposal.json> --acceptor <address> [options]
@@ -164,6 +165,7 @@ async function build(kindArg: string) {
   out({
     kind, chainId, proposalContract: proposalContract(kind, chainId), proposalHash: proposalHash(kind, chainId, proposal),
     description: await describeProposal(pub, kind, proposal), // show this to the human before signing
+    requiredApproval: await requiredApproval(pub, kind, proposal), // the proposer sends this approval as part of publishing
     proposal, ...extra, typedData: proposalTypedDataJson(kind, chainId, proposal),
   }, o.out)
 }

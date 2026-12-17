@@ -1126,10 +1126,68 @@ export async function describeProposal(pub: PublicClient, kind: ProposalKind, pr
   lines.push(p.allowedAcceptor === zeroAddress ? 'Anyone may accept.' : `Only ${p.allowedAcceptor} may accept.`)
   if (p.refinancingLoanId > 0n) lines.push(`Only for refinancing loan #${p.refinancingLoanId}.`)
   lines.push(`Protocol fee now: ${feeBps / 100}%, deducted from what the borrower receives.`)
-  lines.push(p.isOffer
-    ? `Until it is used up or revoked, anyone who meets the terms can take it: the lender's approval of ${credit.symbol} to PWNSimpleLoan is what they draw on.`
-    : `Until it is used up or revoked, any lender can accept it: the borrower's approval of ${coll.symbol} to PWNSimpleLoan is what they draw on.`)
+  const approval = await requiredApproval(pub, kind, p)
+  lines.push(approval.text)
+  lines.push(approval.missing
+    ? 'Until that approval is sent, NOBODY can accept this proposal. Sending it is part of publishing (SKILL.md Workflow A, step 4).'
+    : `Until it is used up or revoked, ${p.isOffer ? 'anyone who meets the terms' : 'any lender'} can accept it, drawing on that approval.`)
   return lines.join('\n')
+}
+
+/**
+ * The approval the PROPOSER must give PWNSimpleLoan before anyone can accept (SKILL.md Workflow A, step 4):
+ * the credit for an offer, the collateral for a request.
+ * - `amount`: the exact ERC-20 amount, or undefined when the proposer chooses it (single-use Elastic offers,
+ *   Elastic requests): then `minAmount` is the least that lets any acceptance through.
+ * - `id`: an ERC-721/1155 approval (`approve(id)` / `setApprovalForAll`) instead of an amount.
+ * - `current`: what is approved now; `missing`: true while no acceptance can succeed.
+ */
+export type RequiredApproval = { token: Address; category: number; amount?: bigint; minAmount: bigint; id?: bigint; current: bigint; missing: boolean; text: string }
+
+export async function requiredApproval(pub: PublicClient, kind: ProposalKind, proposal: Record<string, any>): Promise<RequiredApproval> {
+  const p = proposal
+  const limit: bigint = p.availableCreditLimit ?? 0n
+  const owner = p.proposer as Address
+  if (p.isOffer) {
+    const t = await tokenInfo(pub, p.creditAddress)
+    const elastic = kind === 'elastic' || kind === 'elasticChainlink'
+    const amount: bigint | undefined = limit > 0n ? limit : kind === 'dutchAuction' ? p.maxCreditAmount : elastic ? undefined : p.creditAmount
+    const minAmount: bigint = amount ?? p.minCreditAmount
+    const current: bigint = await pub.readContract({ address: p.creditAddress, abi: erc20Abi, functionName: 'allowance', args: [owner, PWN.simpleLoan] })
+    const what = amount !== undefined ? formatTokenAmount(amount, t) : `the most ${t.symbol} you will lend in one acceptance (at least ${formatTokenAmount(minAmount, t)}; the allowance is the only cap)`
+    return { token: getAddress(p.creditAddress), category: Category.ERC20, amount, minAmount, current, missing: current < minAmount,
+      text: `Required approval: the lender approves ${what} to PWNSimpleLoan. Approved now: ${formatTokenAmount(current, t)}.` }
+  }
+  const c = await tokenInfo(pub, p.collateralAddress, p.collateralCategory)
+  if (p.collateralCategory !== Category.ERC20) {
+    const id: bigint = p.collateralId ?? 0n
+    const all: boolean = await pub.readContract({ address: p.collateralAddress, abi: erc721Abi, functionName: 'isApprovedForAll', args: [owner, PWN.simpleLoan] })
+    let one = false
+    if (!all && p.collateralCategory !== Category.ERC1155 && kind !== 'list') {
+      try { one = isAddressEqual(await pub.readContract({ address: p.collateralAddress, abi: erc721Abi, functionName: 'getApproved', args: [id] }), PWN.simpleLoan) } catch { /* not readable */ }
+    }
+    const how = p.collateralCategory === Category.ERC1155 || kind === 'list' ? 'setApprovalForAll(PWNSimpleLoan, true)' : `approve(PWNSimpleLoan, ${id}) or setApprovalForAll(PWNSimpleLoan, true)`
+    const ok = all || one
+    return { token: getAddress(p.collateralAddress), category: p.collateralCategory, minAmount: 0n, id, current: ok ? 1n : 0n, missing: !ok,
+      text: `Required approval: the borrower calls ${how} on ${c.symbol}. ${ok ? 'Done.' : 'Not done yet.'}` }
+  }
+  let amount: bigint | undefined
+  let minAmount: bigint
+  if (kind === 'elastic' || kind === 'elasticChainlink') {
+    minAmount = kind === 'elastic' ? elasticCollateralAmount(p.minCreditAmount, p.creditPerCollateralUnit) : 1n
+  } else {
+    minAmount = p.collateralAmount
+    const perCredit: bigint = kind === 'dutchAuction' ? p.minCreditAmount : p.creditAmount
+    // Multi-use: each acceptance pulls collateralAmount again, and uses at least perCredit of the credit limit.
+    if (limit === 0n) amount = p.collateralAmount
+    else if (perCredit > 0n) amount = p.collateralAmount * (limit / perCredit > 0n ? limit / perCredit : 1n)
+    // else: a multi-use Dutch request with minCreditAmount 0 has no bound on acceptances; the allowance is the cap.
+  }
+  const current: bigint = await pub.readContract({ address: p.collateralAddress, abi: erc20Abi, functionName: 'allowance', args: [owner, PWN.simpleLoan] })
+  const what = amount !== undefined ? formatTokenAmount(amount, c)
+    : `the most ${c.symbol} you will lock in total (at least ${formatTokenAmount(minAmount, c)}); the lender picks the credit amount, so the allowance is the only cap`
+  return { token: getAddress(p.collateralAddress), category: Category.ERC20, amount, minAmount, current, missing: current < minAmount,
+    text: `Required approval: the borrower approves ${what} to PWNSimpleLoan. Approved now: ${formatTokenAmount(current, c)}.` }
 }
 
 /** Plain-language result of checkProposal, for the human to confirm BEFORE accepting. */

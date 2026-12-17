@@ -20,7 +20,7 @@ import {
   merkleTree, collateralIdLeaf, multiproposalTypedData, baseDefaults, randomNonce, configAbi, erc20Abi, elasticChainlinkAbi,
   buildSimpleProposal, buildListProposal, buildElasticProposal, buildElasticChainlinkProposal, buildDutchAuctionProposal,
   checkProposal, createLoanArgs, dutchAuctionValues, aprFromPercent, aprToPercent, ltvFromPercent, ltvToPercent, parseAmount,
-  describeProposal, formatTokenAmount, formatSeconds, MAX_INTERMEDIARY_DENOMINATIONS, creditPerCollateralUnit, priceFromCreditPerCollateralUnit, elasticCollateralAmount, parseDuration, loanDuration, loanEndsAt, repaymentAmount,
+  describeProposal, requiredApproval, formatTokenAmount, formatSeconds, MAX_INTERMEDIARY_DENOMINATIONS, creditPerCollateralUnit, priceFromCreditPerCollateralUnit, elasticCollateralAmount, parseDuration, loanDuration, loanEndsAt, repaymentAmount,
 } from './pwn-v1.3.ts'
 
 const RPC = process.env.RPC ?? 'http://127.0.0.1:8545'
@@ -375,6 +375,15 @@ async function main() {
   ok(cs.summary.borrowerReceives === parseAmount('700', 6) - feeOf(parseAmount('700', 6)) && cs.summary.aprPercent === '9.5', 'summary shows what the borrower receives and the APR')
   const dso = await describeProposal(pub, 'simple', so)
   ok(dso.includes('lend 700 USDC against 1 WETH') && dso.includes('9.5% APR') && dso.includes('20 days from acceptance') && dso.includes('Single use'), 'describeProposal states the offer in token units')
+  ok(dso.includes('Required approval: the lender approves 700 USDC') && !dso.includes('NOBODY'), 'describeProposal states the approval, already given')
+  // A request whose borrower never approved the collateral: nobody can accept it yet.
+  const rq = buildSimpleProposal({
+    ...weth(third.address, false), nonceSpace: await nonceSpace(third.address), collateralAmount: parseAmount('0.5', 18), creditAmount: parseAmount('1000', 6),
+    availableCreditLimit: parseAmount('3000', 6), durationOrDate: loanDuration(parseDuration('7d')), expiration: tN + 3600,
+  }, { now: tN })
+  const ra = await requiredApproval(pub, 'simple', rq)
+  ok(ra.missing && ra.token === WETH && ra.amount === parseAmount('1.5', 18) && ra.current === 0n, 'requiredApproval: a 3-acceptance request needs 3 × 0.5 WETH of collateral, none approved')
+  ok((await describeProposal(pub, 'simple', rq)).includes('NOBODY can accept'), 'describeProposal warns that an unapproved request cannot be accepted')
   ok(cs.description.startsWith('Ready to accept') && cs.description.includes('would be the borrower') && cs.description.includes('Due at maturity: 703.'), 'checkProposal description states role and amount due')
   ok(formatTokenAmount(1_512_328_767n, { symbol: 'USDC', decimals: 6 }) === '1,512.328767 USDC' && formatSeconds(93600) === '1 day 2 hours', 'formatting is exact')
   const idS = loanIdFrom(await accept(B, so1))

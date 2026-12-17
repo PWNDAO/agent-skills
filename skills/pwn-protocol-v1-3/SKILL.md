@@ -132,7 +132,7 @@ Field-by-field structs, acceptor values and the maths are in [references/proposa
      - Dutch auction: `collateralAmount` for each acceptance. Multi-use: `collateralAmount × floor(availableCreditLimit / minCreditAmount)`;
      - Elastic and Elastic Chainlink: the most collateral you will lock in total. The lender picks the credit amount (at least `minCreditAmount`, and within `availableCreditLimit` if set), and the collateral follows from the price, so **the allowance is the only cap** on the collateral taken. For Elastic, `elasticCollateralAmount(creditAmount, creditPerCollateralUnit)` gives the collateral for a credit amount.
 
-**Done when** the proposal is published (signed, or `ProposalMade` emitted) **and** the proposer's balance and allowance to `PWNSimpleLoan` cover the step 4 amount. Without the approval, every acceptance reverts. Don't hand the approval back to the human as a to-do: they authorized the proposal.
+**Done when** the proposal is published (signed, or `ProposalMade` emitted) **and** the proposer's balance and allowance to `PWNSimpleLoan` cover the step 4 amount. This holds for requests too: a borrower's request needs the borrower's **collateral** approval, even though publishing it moves nothing. Without the approval, every acceptance reverts. Don't hand the approval back to the human as a to-do: they authorized the proposal.
 
 Build the struct with a builder: `buildSimpleProposal`, `buildListProposal`, `buildElasticProposal`, `buildElasticChainlinkProposal` or `buildDutchAuctionProposal`.
 - A builder throws on anything the contracts would reject: a duration under 10 minutes, `minCreditAmount` 0, a bad Chainlink path, a malformed auction, and so on.
@@ -203,6 +203,7 @@ Full recipes, including Elastic Chainlink quoting, List merkle proofs, Dutch auc
 
 - **The LOAN token and `PWNRevokedNonce` are shared with v1.2.** A LOAN id can belong to an older loan contract. Check `PWNLOAN.loanContract(id)` is `PWNSimpleLoan` before you read or act on it: for other ids, v1.3's `getLOAN` returns status 0 and `claimLOAN` reverts with `NonExistingLoan`. Nonce revocations apply to every loan contract that uses the registry.
 - **Offer + zero `proposerSpecHash`** ⇒ the offer can never be accepted. Requests ignore the field.
+- **Published but not approved** ⇒ nobody can accept it. Publishing (signing or `makeProposal`) moves no tokens, but every acceptance pulls the proposer's side through its allowance to `PWNSimpleLoan`: the credit for an offer, the **collateral for a request**. Send the step 4 approval in the same task. `requiredApproval(pub, kind, proposal)` and the last lines of `describeProposal` / `pwn-cli.ts build` say what is still missing.
 - Proposals are checked against the proposer's **current** nonce space. After `revokeNonceSpace()`, sign new proposals with the new space.
 - Proposals that share a nonce form an exclusive group: a single-use acceptance revokes the nonce and so kills the siblings. Multi-use (`availableCreditLimit > 0`) acceptances **do not** revoke the nonce.
 - Utilized credit never goes down: repayment does not refill an offer's limit.
@@ -234,6 +235,7 @@ Full recipes, including Elastic Chainlink quoting, List merkle proofs, Dutch auc
   - unit helpers (`aprFromPercent`, `ltvFromPercent`, `parseAmount`, `tokenDecimals`, `creditPerCollateralUnit`, `parseDuration`, `loanDuration`, `loanEndsAt`, `repaymentAmount`, `feeAmount`);
   - validated builders for every proposal type (`buildSimpleProposal` and so on);
   - `checkProposal` (the pre-accept checklist plus a simulation), `createLoanArgs` and `createLoanCalldata`;
+  - `requiredApproval`, the approval a proposer still owes after publishing (step 4);
   - `describeProposal` and `checkProposal(...).description`, plain-language terms for the human, plus `formatTokenAmount` and `tokenInfo`;
   - `dutchAuctionCreditAt` and `dutchAuctionValues`;
   - `proposalHash`, `encodeProposalData`, `lenderSpecHash`, `isValidSignatureNow`;
