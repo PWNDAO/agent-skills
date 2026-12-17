@@ -909,7 +909,9 @@ export async function checkProposal(pub: PublicClient, a: AcceptInput & { simula
         const intended = BigInt(v.intendedCreditAmount ?? 0n)
         const slip = BigInt(v.slippage ?? 0n)
         const inWindow = p.isOffer ? creditAmount >= intended && creditAmount <= intended + slip : creditAmount <= intended && creditAmount >= intended - slip
-        if (!p.isOffer && slip > intended) problems.push(`Panic 0x11 (arithmetic underflow): slippage ${C(slip)} is above intendedCreditAmount ${C(intended)}; keep slippage <= intended for a request`)
+        const UINT256_MAX = 2n ** 256n - 1n
+        if (!p.isOffer && slip > intended) problems.push(`Panic 0x11 (arithmetic underflow): slippage ${C(slip)} is above intendedCreditAmount ${C(intended)}; for no lower bound use intended - minCreditAmount`)
+        else if (p.isOffer && intended + slip > UINT256_MAX) problems.push('Panic 0x11 (arithmetic overflow): intendedCreditAmount + slippage exceeds uint256; for no upper bound use maxCreditAmount - intended')
         else if (!inWindow) problems.push(`InvalidCreditAmount: the auction is at ${C(creditAmount)}, outside intended ${C(intended)} with slippage ${C(slip)}`)
         warnings.push('the Dutch auction amount changes every minute; the amounts below are for the latest block')
         break

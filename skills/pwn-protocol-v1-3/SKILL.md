@@ -218,7 +218,7 @@ Full recipes, including Elastic Chainlink quoting, List merkle proofs, Dutch auc
   - `auctionDuration` must be in whole minutes, at least 1 minute, and `max > min`.
   - The proposal has no `expiration` field: it expires at `auctionStart + auctionDuration + 1 min`.
   - The amount steps once per minute, and the acceptor's `[intended, intended ± slippage]` window must contain it at execution.
-  - Accepting a **request** with `slippage > intendedCreditAmount` reverts with an arithmetic underflow (panic 0x11), not `InvalidCreditAmount`. Keep `slippage ≤ intendedCreditAmount`; `dutchAuctionValues` does.
+  - Never pass a huge `slippage` (such as the uint256 maximum) to mean "any amount": `intended − slippage` (request) or `intended + slippage` (offer) then over- or underflows, and the call reverts with panic 0x11 instead of `InvalidCreditAmount`. For no bound, use `intended − minCreditAmount` on a request or `maxCreditAmount − intended` on an offer. `dutchAuctionValues` always returns values in range.
 - **A List offer on the TokenBundler with root `0x0` accepts any bundle**, including bundles of worthless tokens. Whitelist specific bundle ids and read their contents with `tokensInBundle(id)`. See [references/app-concepts.md](references/app-concepts.md#bundles-tokenbundler).
 - **`utilizedCreditId` has no token key.** `PWNUtilizedCredit` adds raw base units per `(proposer, id)`. Share an id only between offers with the same credit token: across USDC (6 decimals) and DAI (18), the limit is meaningless.
 - **List merkle leaf** = `keccak256(abi.encodePacked(uint256 id))`, a single hash with sorted-pair tree hashing. The leaf format differs from OpenZeppelin `StandardMerkleTree`, which uses a double-hashed `abi.encode` leaf.

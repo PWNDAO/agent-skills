@@ -426,6 +426,19 @@ async function main() {
   const da1 = { kind: 'dutchAuction' as const, chainId, proposal: da, acceptor: borrower.address, signature: daSig, values: dutchAuctionValues(da, await now()) }
   const cd = await checkProposal(pub, da1)
   ok(cd.ok, `dutch auction: checkProposal ok (${cd.problems.join('; ') || 'no problems'})`)
+  const huge = { intendedCreditAmount: da1.values.intendedCreditAmount, slippage: maxUint256 }
+  const cdOver = await checkProposal(pub, { ...da1, values: huge })
+  ok(cdOver.problems.some((x) => x.startsWith('Panic 0x11 (arithmetic overflow)')) && cdOver.problems.some((x) => /simulation .*Panic\(17\)/.test(x)),
+    'dutch offer: a uint256-max slippage is flagged as overflow, and the simulation panics too')
+  const dr = buildDutchAuctionProposal({
+    ...weth(borrower.address, false), nonceSpace: await nonceSpace(borrower.address), collateralAmount: parseAmount('1', 18),
+    minCreditAmount: parseAmount('1000', 6), maxCreditAmount: parseAmount('2000', 6), durationOrDate: loanDuration(parseDuration('30d')),
+    auctionStart: await now(), auctionDuration: parseDuration('10m'),
+  }, { now: await now() })
+  const drSig = await B.signTypedData(proposalTypedData('dutchAuction', chainId, dr) as any)
+  const cdUnder = await checkProposal(pub, { kind: 'dutchAuction', chainId, proposal: dr, acceptor: lender.address, signature: drSig, values: { intendedCreditAmount: parseAmount('2000', 6), slippage: parseAmount('2001', 6) } })
+  ok(cdUnder.problems.some((x) => x.startsWith('Panic 0x11 (arithmetic underflow)')) && cdUnder.problems.some((x) => /simulation .*Panic\(17\)/.test(x)),
+    'dutch request: slippage above intended is flagged as underflow, and the simulation panics too')
   const uD = await bal(USDC, borrower.address)
   await accept(B, da1)
   const gotD = (await bal(USDC, borrower.address)) - uD

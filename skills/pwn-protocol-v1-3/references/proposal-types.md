@@ -123,7 +123,7 @@ Proposal(uint8 collateralCategory,address collateralAddress,uint256 collateralId
   - offer: in `[intended, intended + slippage]`;
   - request: in `[intended - slippage, intended]`;
   - otherwise `InvalidCreditAmount(auction, intended, slippage)`.
-  - for a request, `slippage > intended` reverts with an arithmetic underflow (panic 0x11) before that check: keep `slippage ≤ intended`.
+  - a slippage that over- or underflows (`intended − slippage < 0` on a request, `intended + slippage > 2^256 − 1` on an offer) reverts with panic 0x11 before that check. The amount never leaves `[minCreditAmount, maxCreditAmount]`, so the widest useful slippage is `intended − minCreditAmount` (request) or `maxCreditAmount − intended` (offer).
 - **On-chain helper:** `getCreditAmount(proposal, timestamp)`. Compute it for the expected inclusion time and choose the slippage to cover a minute or two.
 - `collateralAmount` is fixed.
 
